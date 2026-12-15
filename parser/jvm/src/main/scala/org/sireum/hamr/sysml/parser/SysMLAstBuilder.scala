@@ -2225,8 +2225,10 @@ case class SysMLAstBuilder(val uriOpt: Option[String],
               val se = visitSequenceExpression(o.getChild(index + 2).asInstanceOf[RuleSequenceExpressionContext])
               index = index + 4
 
+              // index what has been built so far (ret), not the base expression: x#(i)#(j) is
+              // x(i)(j) and x#(i).f#(j) is x(i).f(j)
               val (receiverOpt, ident): (Option[AST.Exp], AST.Exp.Ident) = {
-                baseExp match {
+                ret match {
                   case i: AST.Exp.Ident => (None(), i)
                   case s: AST.Exp.Select =>
                     (s.receiverOpt, AST.Exp.Ident(
@@ -2237,7 +2239,7 @@ case class SysMLAstBuilder(val uriOpt: Option[String],
                   case i: AST.Exp.Invoke =>
                     (Some(i), AST.Exp.Ident(AST.Id("apply", AST.Attr(i.attr.posOpt)), toSlangResolvedAttr(o.ruleBaseExpression())))
                   case _ =>
-                    halt(s"Unexpected: base expression $baseExp for an indexing expression")
+                    halt(s"Unexpected: base expression $ret for an indexing expression")
                 }
               }
               ret = AST.Exp.Invoke(
@@ -2349,7 +2351,8 @@ case class SysMLAstBuilder(val uriOpt: Option[String],
                 index = index + 1
 
               case _ =>
-                halt("Unexpected")
+                // no feature chain: the next postfix operation (e.g. the second '#' of
+                // x#(i)#(j)) is handled by the next iteration
             }
           }
 
