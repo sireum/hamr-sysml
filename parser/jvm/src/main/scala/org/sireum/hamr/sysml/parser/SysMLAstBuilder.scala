@@ -2217,6 +2217,34 @@ case class SysMLAstBuilder(val uriOpt: Option[String],
         ret = baseExp
 
         val initIndex = index
+
+        // ret indexed by arg: what has been built so far, not the base expression, so that
+        // x#(i)#(j) is x(i)(j), x#(i).f#(j) is x(i).f(j), and likewise with GUMBO's x[i]
+        def indexed(arg: AST.Exp): AST.Exp = {
+          val (receiverOpt, ident): (Option[AST.Exp], AST.Exp.Ident) = {
+            ret match {
+              case i: AST.Exp.Ident => (None(), i)
+              case s: AST.Exp.Select =>
+                (s.receiverOpt, AST.Exp.Ident(
+                  id=s.id,
+                  attr=AST.ResolvedAttr(posOpt = s.posOpt, resOpt = None(), typedOpt = None())))
+              case i: AST.Exp.Input =>
+                (Some(i), AST.Exp.Ident(AST.Id("apply", i.attr), toSlangResolvedAttr(o.ruleBaseExpression())))
+              case i: AST.Exp.Invoke =>
+                (Some(i), AST.Exp.Ident(AST.Id("apply", AST.Attr(i.attr.posOpt)), toSlangResolvedAttr(o.ruleBaseExpression())))
+              case _ =>
+                halt(s"Unexpected: base expression $ret for an indexing expression")
+            }
+          }
+          return AST.Exp.Invoke(
+            receiverOpt = receiverOpt,
+            ident = ident,
+            rTypes = ISZ(),
+            targs = ISZ(),
+            args = ISZ(arg),
+            attr = toSlangResolvedAttr(o))
+        }
+
         while (index < o.getChildCount) {
 
           o.getChild(index) match {
@@ -2224,31 +2252,7 @@ case class SysMLAstBuilder(val uriOpt: Option[String],
               // '#' '(' ruleSequenceExpression ')'
               val se = visitSequenceExpression(o.getChild(index + 2).asInstanceOf[RuleSequenceExpressionContext])
               index = index + 4
-
-              // index what has been built so far (ret), not the base expression: x#(i)#(j) is
-              // x(i)(j) and x#(i).f#(j) is x(i).f(j)
-              val (receiverOpt, ident): (Option[AST.Exp], AST.Exp.Ident) = {
-                ret match {
-                  case i: AST.Exp.Ident => (None(), i)
-                  case s: AST.Exp.Select =>
-                    (s.receiverOpt, AST.Exp.Ident(
-                      id=s.id,
-                      attr=AST.ResolvedAttr(posOpt = s.posOpt, resOpt = None(), typedOpt = None())))
-                  case i: AST.Exp.Input =>
-                    (Some(i), AST.Exp.Ident(AST.Id("apply", i.attr), toSlangResolvedAttr(o.ruleBaseExpression())))
-                  case i: AST.Exp.Invoke =>
-                    (Some(i), AST.Exp.Ident(AST.Id("apply", AST.Attr(i.attr.posOpt)), toSlangResolvedAttr(o.ruleBaseExpression())))
-                  case _ =>
-                    halt(s"Unexpected: base expression $ret for an indexing expression")
-                }
-              }
-              ret = AST.Exp.Invoke(
-                receiverOpt = receiverOpt,
-                ident = ident,
-                rTypes = ISZ(),
-                targs = ISZ(),
-                args = ISZ(se),
-                attr = toSlangResolvedAttr(o))
+              ret = indexed(se)
             case i: TerminalNodeImpl if i.getText == "[" =>
               //     | '[' ruleSequenceExpression ']'
               visitSequenceExpression(o.getChild(index + 1).asInstanceOf[RuleSequenceExpressionContext]) match {
@@ -2263,18 +2267,13 @@ case class SysMLAstBuilder(val uriOpt: Option[String],
                       ident = AST.Exp.Ident(AST.Id(UIF.SysmlUnitExpression, toSlangAttr(o)), toSlangResolvedAttr(o)),
                       rTypes = ISZ(),
                       targs = ISZ(),
-                      args = ISZ(baseExp, i),
+                      args = ISZ(ret, i),
                       attr = toSlangResolvedAttr(o))
                   }
                 case x =>
                   if (isGumboExpression) {
-                    ret = AST.Exp.Invoke(
-                      receiverOpt = None(),
-                      ident = baseExp.asInstanceOf[AST.Exp.Ident],
-                      rTypes = ISZ(),
-                      targs = ISZ(),
-                      args = ISZ(x),
-                      attr = toSlangResolvedAttr(o))
+                    // GUMBO's x[i] indexes like x#(i)
+                    ret = indexed(x)
                   } else {
                     // e.g. 1000 [s * m] ~> SysmlUnitExpression(1000, s * m)
                     ret = AST.Exp.Invoke(
@@ -2282,7 +2281,7 @@ case class SysMLAstBuilder(val uriOpt: Option[String],
                       ident = AST.Exp.Ident(AST.Id(UIF.SysmlUnitExpression, toSlangAttr(o)), toSlangResolvedAttr(o)),
                       rTypes = ISZ(),
                       targs = ISZ(),
-                      args = ISZ(baseExp, x),
+                      args = ISZ(ret, x),
                       attr = toSlangResolvedAttr(o))
                   }
               }
@@ -2333,16 +2332,13 @@ case class SysMLAstBuilder(val uriOpt: Option[String],
 
                 o.getChild(index) match {
                   case r: RuleFeatureChainMemberContext =>
-                    visitFeatureChainMember(r) match {
-                      case ISZ(x) =>
-                        assert (x.ids.size == 1)
-                        ret = AST.Exp.Select(
-                          receiverOpt = Some(ret),
-                          id = AST.Id(x.ids(0).value, toSlangAttr(r)),
-                          targs = ISZ(),
-                          attr = toSlangResolvedAttr(r))
-                      case _ =>
-                        halt("Currently expecting a single chained feature")
+                    // one or more features, e.g. x#(i).f.g: select each in turn
+                    for (x <- visitFeatureChainMember(r); id <- x.ids) {
+                      ret = AST.Exp.Select(
+                        receiverOpt = Some(ret),
+                        id = AST.Id(id.value, toSlangAttr(r)),
+                        targs = ISZ(),
+                        attr = toSlangResolvedAttr(r))
                     }
                   case _ =>
                     halt("Unexpected")

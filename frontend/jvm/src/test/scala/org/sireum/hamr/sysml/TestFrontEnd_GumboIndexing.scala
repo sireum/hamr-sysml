@@ -39,6 +39,8 @@ class TestFrontEnd_GumboIndexing extends TestFrontEnd {
     // the builder's forms (before resolution): the second index applies to the first's element
     assert(assumes.get("chained") == Some(String("g(1).apply(2) >= s8\"-128\"")), assumes.string)
     assert(assumes.get("chainedField") == Some(String("c(1).cells(2) >= s8\"-128\"")), assumes.string)
+    assert(assumes.get("bracket") == Some(String("g(1).apply(2) >= s8\"-128\"")), assumes.string)
+    assert(assumes.get("mixed") == Some(String("g(1).apply(2) >= s8\"-128\"")), assumes.string)
     println(assumes)
 
     // the resolved forms: ports through api., indices through the index helpers (whose names are
@@ -67,9 +69,36 @@ class TestFrontEnd_GumboIndexing extends TestFrontEnd {
     }
     has("chained", "api.g(", "))(")
     has("chainedField", "api.c(", ")).cells(")
+    has("bracket", "api.g(", "))(")
+    has("mixed", "api.g(", "))(")
     has("viaFn", ".getRow(api.g(", ")))(")
     has("viaFnField", ".getCell(api.c(", "))).cells(")
     has("inQuant", "api.g(", "(i))(")
+    has("viaFnLast", ".getCellK(api.c(", "), api.a).cells(")
+    has("twoQuants", "(i))(", "(0))(")
+    has("stateIdx", "api.g(", "In(k)")
+    has("eventIdx", "api.e.get(", "In(k)")
+    has("sizeElem", "api.g(", ")).size")
+    // byParam's parameter g is a Row: its index uses Row's helper (the second helper of chained)
+    val chained: String = resolved.get("chained").get
+    val rowHelper: String = String(chained.value.substring(chained.value.indexOf("))(") + 3).takeWhile(_ != '('))
+    var byParamBody: String = ""
+    for (m <- modelElements; infos <- m.symbolTable.annexClauseInfos.values; info <- infos) {
+      info match {
+        case g: GclAnnexClauseInfo =>
+          for (x <- g.annex.methods) {
+            x match {
+              case bm: ir.GclBodyMethod if bm.method.sig.id.value == String("byParam") =>
+                for (b <- bm.method.bodyOpt.toIS; st <- b.stmts) {
+                  byParamBody = st.prettyST.render
+                }
+              case _ =>
+            }
+          }
+        case _ =>
+      }
+    }
+    assert(ops.StringOps(byParamBody).contains(s"g($rowHelper(0))"), s"byParam: '$byParamBody', Row's helper $rowHelper")
     has("sendIdx", "api.o", "api.g(", "))(")
     // every index goes through a helper: no index is left bare
     for (e <- resolved.entries; bare <- ISZ[String]("g(1)", "g(i)", "c(1)", ".apply(0)", ".apply(2)", ".cells(2)")) {

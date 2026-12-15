@@ -47,7 +47,39 @@ class TestFrontEnd_GumboResolverCrashes extends TestFrontEnd {
     assert(r.hasError, "MaySend must be rejected")
     val es = for (m <- r.messages if m.isError) yield m
     assert(ops.ISZOps(es).forall(m => m.posOpt.nonEmpty), es.string)
-    assert(ops.ISZOps(es).exists(m => ops.StringOps(m.text).contains("MaySend")), es.string)
+    assert(ops.ISZOps(es).exists(m => ops.StringOps(m.text).contains("MaySend(p) is not supported")), es.string)
+  }
+
+  "MaySend in a datatype invariant is rejected with a positioned error" in {
+    val r = resolve("may-send-invariant")
+    val es = for (m <- r.messages if m.isError) yield m
+    assert(ops.ISZOps(es).forall(m => m.posOpt.nonEmpty), es.string)
+    assert(ops.ISZOps(es).exists(m => ops.StringOps(m.text).contains("MaySend(p) is not supported")), es.string)
+  }
+
+  "MustSend with an event port as its value is a positioned error, not a crash" in {
+    val r = resolve("must-send-event")
+    println(s"must-send-event: ${r.messages}")
+    assert(r.hasError, "MustSend(o, ev) must be rejected")
+    val es = for (m <- r.messages if m.isError) yield m
+    assert(ops.ISZOps(es).forall(m => m.posOpt.nonEmpty), es.string)
+  }
+
+  "an error inside a Select's receiver is reported once" in {
+    val r = resolve("dup-error")
+    val es = errors(r)
+    println(s"dup-error: $es")
+    assert(ops.ISZOps(es).exists(e => ops.StringOps(e).contains("nofield")), es.string)
+    for (e <- es) {
+      assert(ops.ISZOps(es).filter(x => x == e).size == 1, s"reported more than once: $e")
+    }
+  }
+
+  "two features after an index" in {
+    val (r, assumes) = resolveH("feature-chain")
+    assert(!r.hasError, errors(r).string)
+    println(assumes)
+    assert(assumes.get("twoFeatures").map(e => ops.StringOps(e).startsWith("api.os(") && ops.StringOps(e).contains(").inner.v")).getOrElse(F), assumes.string)
   }
 
   "a port named like an indexed record field" in {

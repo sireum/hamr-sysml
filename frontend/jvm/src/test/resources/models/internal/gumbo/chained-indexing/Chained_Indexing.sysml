@@ -33,19 +33,43 @@ package Chained_Indexing {
         port g: DataPort { in :>> type : Grid; }
         port c: DataPort { in :>> type : Cells; }
         port o: EventDataPort { out :>> type : Base_Types::Integer_8; }
+        port a: DataPort { in :>> type : Base_Types::Integer_8; }
+        port e: EventDataPort { in :>> type : Row; }
         language "GUMBO" /*{
+            state
+                k: Base_Types::Integer_32;
             functions
                 def getRow(x: Row): Row := x;
                 def getCell(x: Cell_i): Cell_i := x;
+                def getCellK(x: Cell_i, y: Base_Types::Integer_8): Cell_i := x;
+                // a parameter named like the port g: the parameter's type (Row) applies
+                def byParam(g: Row): Base_Types::Boolean := g#(0) >= -128 [i8];
             compute
+                modifies k;
                 assume chained "an array of arrays":
                     g#(1)#(2) >= -128 [i8];
                 assume chainedField "a field of an element, indexed":
                     c#(1).cells#(2) >= -128 [i8];
+                assume bracket "GUMBO's x[i], chained":
+                    g[1][2] >= -128 [i8];
+                assume mixed "x#(i) then x[j]":
+                    g#(1)[2] >= -128 [i8];
                 assume viaFn "an indexed function result, its argument indexed":
                     getRow(g#(1))#(2) >= -128 [i8];
                 assume viaFnField "a field of a function result, its argument indexed":
                     getCell(c#(1)).cells#(2) >= -128 [i8];
+                assume viaFnLast "a function result's field, its last argument a port":
+                    getCellK(c#(1), a).cells#(2) >= -128 [i8];
+                assume shadow "a function parameter named like a port":
+                    byParam(g#(1));
+                assume twoQuants "two quantifiers binding the same name":
+                    ((0 .. 1) -> forAll {in i; g#(i)#(0) >= -128 [i8]}) and ((0 .. 2) -> forAll {in i; g#(0)#(i) >= -128 [i8]});
+                assume stateIdx "a data port indexed by state, in an assume":
+                    g#(k.toZ)#(0) >= -128 [i8];
+                assume eventIdx "an event-data port indexed by state, in an assume":
+                    e#(k.toZ) >= -128 [i8];
+                assume sizeElem "the size of an element":
+                    size(g#(1)) == 3;
                 assume inQuant "chained indexing in a quantifier":
                     (0 .. 1) -> forAll {in i; g#(i)#(0) >= -128 [i8]};
                 guarantee sendIdx "MustSend with an indexed value":
