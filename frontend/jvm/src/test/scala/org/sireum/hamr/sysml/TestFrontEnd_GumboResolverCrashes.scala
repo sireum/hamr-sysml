@@ -82,6 +82,24 @@ class TestFrontEnd_GumboResolverCrashes extends TestFrontEnd {
     assert(assumes.get("twoFeatures").map(e => ops.StringOps(e).startsWith("api.os(") && ops.StringOps(e).contains(").inner.v")).getOrElse(F), assumes.string)
   }
 
+  "a datatype invariant indexing an array field gets the index helpers" in {
+    val root = w_internal_models / "gumbo" / "resolver-crashes" / "invariant-index"
+    val inputs = libDefs ++ (for (f <- getSysmlFiles(root, F)) yield toInput(f))
+    val reporter = Reporter.create
+    val (_, modelElements, _) = FrontEnd.typeCheck(par = par, inputs = inputs, store = Map.empty, reporter = reporter)
+    assert(!reporter.hasError, errors(reporter).string)
+    var invs = ISZ[String]()
+    for (m <- modelElements; infos <- m.symbolTable.annexClauseInfos.values; info <- infos) {
+      info match {
+        case g: GclAnnexClauseInfo => invs = invs ++ (for (i <- g.annex.invariants) yield i.exp.prettyST.render)
+        case _ =>
+      }
+    }
+    // (this).a(H(0)) <= (this).a(H(1)): both indices through the array's helper, never a bare Z
+    assert(invs.size == 1 && !ops.StringOps(invs(0)).contains("a(0)") && !ops.StringOps(invs(0)).contains("a(1)") &&
+      ops.StringOps(invs(0)).startsWith("(this).a(") && ops.StringOps(invs(0)).contains(" <= (this).a("), invs.string)
+  }
+
   "a port named like an indexed record field" in {
     val (r, assumes) = resolveH("port-field-name")
     assert(!r.hasError, errors(r).string)
