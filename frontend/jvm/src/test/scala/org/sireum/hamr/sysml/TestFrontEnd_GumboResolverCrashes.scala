@@ -100,6 +100,30 @@ class TestFrontEnd_GumboResolverCrashes extends TestFrontEnd {
       ops.StringOps(invs(0)).startsWith("(this).a(") && ops.StringOps(invs(0)).contains(" <= (this).a("), invs.string)
   }
 
+  "function result types and quantifier scope in the index rewriter" in {
+    val (r, assumes) = resolveH("scoping")
+    assert(!r.hasError, errors(r).string)
+    println(assumes)
+    def has(id: String, part: String): Unit =
+      assert(assumes.get(id).map(e => ops.StringOps(e).contains(part)).getOrElse(F), s"$id: '$part' not in ${assumes.get(id)}")
+    // a scalar function result keeps its type: S8's conversion
+    has("scalarResult", "conversions.S8.toS16(")
+    // the bound reads the port a; the body's a is the binder
+    has("boundsScope", "conversions.S8.toZ(api.a)")
+    has("boundsScope", "a => a >= 0")
+    // an S8 binder's conversion is S8's, not Z's
+    has("typedBinder", "conversions.S8.toS16(j)")
+  }
+
+  "invalid indexing is a positioned error, not a crash" in {
+    for (m <- ISZ[String]("halt-invariant", "halt-fn-index", "halt-input-port")) {
+      val r = resolve(m)
+      val es = for (x <- r.messages if x.isError) yield x
+      assert(es.nonEmpty, s"$m: no error")
+      assert(ops.ISZOps(es).forall(x => x.posOpt.nonEmpty), s"$m: ${es.string}")
+    }
+  }
+
   "a port named like an indexed record field" in {
     val (r, assumes) = resolveH("port-field-name")
     assert(!r.hasError, errors(r).string)
