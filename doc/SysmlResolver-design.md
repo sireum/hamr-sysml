@@ -141,8 +141,8 @@ tests, and the HAMR models. Counting only code, without comments and imports:
 
 | To port | Methods | Lines of code |
 |---|---|---|
-| Phase 1: elements added after parsing | 66 | 631 |
-| Phase 2: resolution, with the evaluation it needs | 793 | 6,065 |
+| Phase 1: elements added after parsing, and what loading runs | 107 | 894 |
+| Phase 2: resolution, with the evaluation it needs | 752 | 5,802 |
 | Phase 4: validation checks and what only they use | 214 | 1,934 |
 | **Total** | **1,073** | **8,630** |
 
@@ -580,6 +580,113 @@ Tests written against the old AST are replaced as it is deleted.
 
 Phase 2 carries most of the risk, and it can be judged by itself before anything else in HAMR
 changes.
+
+### Phase 1 plan (proposed)
+
+Phase 1 builds the element model (D1) from parse trees, for both languages, with the elements the pilot
+adds after parsing. It is done when the standard library, the pilot's examples and all HAMR models build,
+and their elements match the pilot's at the two points described under "Checking against the pilot".
+Revised after a Codex review (round 3).
+
+**The builder is generated from the pilot's grammars.** The three Xtext grammars (`KerMLExpressions`,
+`KerML`, `SysML`, 4,138 lines) say how each rule builds the model: `ownedRelationship += X`,
+`isAbstract ?= 'abstract'`, `typedFeature = [SysML::Feature | QualifiedName]`, `{SysML::Namespace}`.
+`hamr-sysml-parser` turns the same grammars into the ANTLR 4 grammars HAMR parses with. An analysis of
+the grammars (`grammar/xtext_analyze.py` in the archive folder, with self-tests) found:
+
+- **A small part of Xtext is used:** assignments (`=`, `+=`, `?=`), cross-references, actions `{T}` and
+  `{T.f += current}`, fragment, enum and data type rules, and a few syntactic predicates, which only
+  affect parsing. No unordered groups and no rule parameters.
+- **The two grammars match rule by rule.** Every Xtext rule that is used has its ANTLR 4 rule `ruleX`, and
+  for each of the 269 KerML and 528 SysML rules, both produce exactly the same sequences of children.
+  HAMR's grammar with GUMBO differs in three rules, all HAMR's own changes: `Name` (GUMBO keywords used as
+  names), `AndExpression` (temporal operators) and `TextualRepresentation` (GUMBO blocks); and it has 64
+  rules of GUMBO itself.
+- **The children determine the reading.** An ANTLR 4 parse tree gives a rule's children as a flat
+  sequence of tokens and sub-rules. In both languages, no rule can produce the same sequence of children
+  through two different assignments, calls or actions, so a generated builder never has to guess.
+- **What the grammars write is small:** 172 element classes (and 2 enumerations, 2 data types); 31
+  reference features (such as `typedFeature`, `general`, `importedMembership`); 33 value features (names,
+  flags, `direction`, `operator`, literal values); and the ownership features `ownedRelationship`,
+  `ownedRelatedElement` and `operand`. This is what the syntax writes, not all the state the model
+  needs: see the write hooks and initialization below.
+
+**What the generated builder does, beyond assignments.** Following the parser that Xtext generates
+(`Internal*.g`), it implements:
+
+- **when an element is created, and of which class:** an element is created on the first assignment of
+  its rule, or before a fragment call or an action that needs it, as the rule's return class (for
+  example, the `Feature` of a constructor's result exists even if its argument list is empty);
+- **the current element:** an unassigned call of an ordinary rule replaces the current element (`1`
+  parsed through the whole expression hierarchy is a `LiteralInteger`, with no wrappers); a fragment call
+  fills the current element; `{T}` creates a new element; `{T.f += current}` wraps the current element,
+  repeatedly in `1 + 2 + 3`;
+- **`?=`** sets its flag only when its syntax is present; an absent optional fragment changes nothing.
+
+**Write hooks, written by hand.** Some assignments do more than store a value in the pilot, and the
+builder calls hand-written hooks for them, from assignments and from actions alike. `operand += x`
+creates a parameter membership, a feature and a feature value (`OperandEList`); setting `isReference`
+also sets `isComposite` (`Usage_isReference_SettingDelegate`). The hooks are found by reading the
+metamodel's implementation classes and setting delegates for every feature the grammars write.
+
+**Initialization, from the implementation, not only the metamodel.** A table gives each element class's
+initial values, checked against the pilot's implementation classes: the metamodel's defaults (such as
+`isUnique = true`), and what the code changes (a `FeatureChainExpression`'s operator is `"."` from its
+constructor, as for index, collect and select expressions; `Feature.direction` defaults to null, not
+to the enumeration's first literal).
+
+**Values are decoded in one place.** The value converters (67 lines in the pilot, plus Xtext's defaults
+for terminals) and the post-processors that unescape strings and names (such as
+`LiteralStringParserPostProcessor`) are ported as the pilot divides them, so that nothing is decoded
+twice. Numbers keep the pilot's ranges: `DECIMAL_VALUE` is a Java `int`. Enumeration values from data type
+rules (such as `EntryActionKind`) are converted as the pilot converts them.
+
+**HAMR's grammar changes and GUMBO** are written by hand around the generated code: the three rules
+above, and GUMBO blocks, whose contents are still translated to AIR's GUMBO AST by the existing code.
+
+**Parse trees.** Keep `hamr-sysml-parser`'s ANTLR 4 parsers. One pass converts ANTLR's parse tree to
+Slang's `ParseTree`, keeping every token's position (a node with no children has none of its own, so
+positions come from tokens). Measure parsing, conversion and building together on the standard library,
+against the pilot (F6). If ANTLR is too slow, Sireum's LL(k) parser generator is not a drop-in
+replacement: some rules need unbounded lookahead (an `InstantiatedTypeMember` is a qualified name or a
+feature chain that starts with one), so the grammar would have to be reworked first (D11).
+
+**The element model** (D1), per file and immutable:
+
+- an element has an id (file index, element index), a class, and its **container**: the element that
+  owns it, the containing feature (`ownedRelationship`, `ownedRelatedElement` or `operand`) and its index
+  there. KerML's `owner` is different and derived: a part's container is its feature membership, but its
+  owner is the definition;
+- its values, and for each feature **whether it was written in the source** and where: a post-processor
+  needs to know whether `isComposite` was written, and validation reports a duplicate name at the name;
+- references, each identified by element, feature and index, in one of three states: **absent**; a
+  **name to resolve**, with its spelling, qualified name segments and position, resolved in phase 2 into
+  the resolver's table (D2); or a **known target**, set in phase 1 (a post-processor sets a feature
+  typing's `typedFeature` to the feature that owns it). Phase 2 keeps known targets;
+- files are built in parallel and cached by content (D11). How elements are stored (one array of
+  records, or arrays per field) is decided by measuring the standard library.
+
+**Elements added after parsing:** the inventory's phase 1, 107 methods (894 lines). This includes what
+the post-processors call while files are loaded, such as `ElementUtil.unescapeString`, which the first
+inventory placed in phase 2. They are ported by hand once the builder works.
+
+**Checking against the pilot.** The pilot runner gets a listing of every element, at two points: right
+after parsing (what the builder makes), and after the post-processors, before anything is resolved or
+validated, since validation transforms the model. The current runner validates first, so it must stop
+earlier. An element is identified by its container path (container, containing feature and index), and
+the listing gives its class, values (null distinct from empty), which features were written and where,
+its references (feature, index, spelling, position, and for known targets the target's path), and its
+contained elements in order. Derived properties are not read. HAMR writes the same listings, and the two
+are compared on the standard library, the pilot's examples and the HAMR models.
+
+**Order of work:** (1) the parse tree conversion, and the speed of parsing, converting and building;
+(2) the generator, with the creation protocol, the write hooks, the initialization table and the
+value converters; (3) the listing after parsing, and its comparison; (4) the elements added after
+parsing, and the second listing; (5) parallel building and caching.
+
+**Risks.** Pilot behavior that is in neither the grammar nor the metamodel: setting delegates, list
+classes, constructors and post-processors. The hooks and the initialization table come from reading
+that code, and the two listings are what catch anything missed.
 
 ## Risks
 
