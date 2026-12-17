@@ -63,6 +63,30 @@ class ParserTest extends TestSuite {
     t.get
   }
 
+  /** Every node with tokens spans from its first token to its last; a node without tokens has no position. */
+  def checkSpans(where: Any, t: ParseTree): Unit = t match {
+    case n: ParseTree.Node =>
+      val ls = leaves(n)
+      n.posOpt match {
+        case Some(p) =>
+          assert(ls.nonEmpty, s"$where: ${n.ruleName} has a position but no tokens")
+          val first = ls.head.posOpt.get
+          val last = ls.last.posOpt.get
+          assert(p.offset == first.offset && p.offset + p.length == last.offset + last.length,
+            s"$where: ${n.ruleName} spans ${p.offset}+${p.length}, its tokens ${first.offset} to ${last.offset + last.length}")
+        case _ => assert(ls.isEmpty, s"$where: ${n.ruleName} has tokens but no position")
+      }
+      n.children.elements.foreach(checkSpans(where, _))
+    case _ =>
+  }
+
+  def messages(content: Predef.String, isSysML: B, mode: Parser_Ext.Mode): (scala.Option[ParseTree], Seq[Predef.String]) = {
+    val reporter = Reporter.create
+    val t = Parser_Ext.parseWith(None(), String(content), isSysML, mode, reporter)
+    (if (t.nonEmpty) scala.Some(t.get) else scala.None,
+      reporter.messages.elements.map(m => s"${m.posOpt.map(_.offset).getOrElse(Z(-1))}: ${m.text}"))
+  }
+
   def check(files: Vector[Os.Path]): Unit = {
     for (f <- files) {
       val content = conversions.String.toCis(f.read)
@@ -77,6 +101,7 @@ class ParserTest extends TestSuite {
         assert(pos.offset.toLong == o && l.text.value == text, s"$f: leaf ${l.text} at ${pos.offset}, token $text at $o")
         assert(ops.StringOps.substring(content, pos.offset, pos.offset + pos.length) == l.text, s"$f: ${l.text} at ${pos.offset}")
       }
+      checkSpans(f, t)
       // SLL first gives the same tree as LL only
       assert(fingerprint(t) == fingerprint(parse(f, Parser_Ext.LlOnly)), s"$f: SLL and LL trees differ")
     }
@@ -90,6 +115,34 @@ class ParserTest extends TestSuite {
   "the pilot's examples parse, each token is a leaf, and SLL and LL agree" in {
     assert(examples.size == 313)
     check(examples)
+  }
+
+  "rule nodes span their tokens, also with empty rule nodes at either end" in {
+    for (src <- Seq("package P { part p; }", "package P { port def P; }")) {
+      val (t, ms) = messages(src, T, Parser_Ext.SllThenLl)
+      assert(ms.isEmpty, ms)
+      checkSpans(src, t.get)
+    }
+  }
+
+  "syntax and lexer errors are reported as by LL only, once" in {
+    for ((src, isSysML) <- Seq(("package P { part def A }", T), ("package P { part def A; part a : ; }", T),
+                               ("package P;\n`\n", T), ("package P { classifier C }", F))) {
+      val (t, ms) = messages(src, isSysML, Parser_Ext.SllThenLl)
+      val (_, msLL) = messages(src, isSysML, Parser_Ext.LlOnly)
+      assert(t.isEmpty && ms.nonEmpty && ms == msLL, s"$src: $ms vs LL only $msLL")
+    }
+  }
+
+  "offsets count code points when a character is outside the Basic Multilingual Plane" in {
+    val src = "package P { doc /* \uD83D\uDE00 */ part def '\uD83D\uDE00'; }"
+    val (t, ms) = messages(src, T, Parser_Ext.SllThenLl)
+    assert(ms.isEmpty, ms)
+    val ls = leaves(t.get)
+    val name = ls.find(_.text.value == "'\uD83D\uDE00'").get
+    assert(name.posOpt.get.offset == Z(src.codePointCount(0, src.indexOf("'\uD83D"))))
+    assert(name.posOpt.get.length == Z(3))
+    checkSpans(src, t.get)
   }
 
   "speed on the standard library" in {
