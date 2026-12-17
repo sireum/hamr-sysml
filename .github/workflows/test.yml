@@ -98,6 +98,11 @@ jobs:
         with:
           path: Sireum/hamr/sysml/frontend/jvm/src/test/resources/models/sysml.library
           key: sysml-library-${{ hashFiles('Sireum/hamr/sysml/frontend/jvm/src/main/scala/org/sireum/hamr/sysml/cli.scala') }}
+      - name: Cache the pilot's Xpect tests
+        uses: actions/cache@v5
+        with:
+          path: Sireum/hamr/sysml/kerml/jvm/src/test/resources/pilot
+          key: pilot-xpect-${{ hashFiles('Sireum/hamr/sysml/kerml/shared/src/main/scala/org/sireum/hamr/sysml/kerml/Pilot.scala') }}
 
       # The jar build resolves the Ivy dependencies, and a download from Maven Central can time
       # out, so it is retried; the type check and tests use what it resolved.
@@ -119,6 +124,9 @@ jobs:
           # @DoNotDiscover, so the package run above skips it
           bin/sireum proyek test --java -Xss2M -n sireum-proyek --par --sha3 --ignore-runtime \
             --slice hamr-sysml-frontend --classes org.sireum.hamr.sysml.TestFrontEnd_Inspecta .
+          # the new front end (hamr-sysml-kerml), not in the slice above
+          bin/sireum proyek test --java -Xss2M -n sireum-proyek --par --sha3 --ignore-runtime \
+            --slice hamr-sysml-kerml --packages org.sireum.hamr.sysml.kerml .
 
       - name: Build, type check and test (Windows)
         if: runner.os == 'Windows'
@@ -141,6 +149,8 @@ jobs:
           call bin\sireum.bat proyek test --java -Xss2M -n sireum-proyek --par --sha3 --ignore-runtime --slice hamr-sysml-frontend --packages org.sireum.hamr.sysml . || goto :error
           rem @DoNotDiscover, so the package run above skips it
           call bin\sireum.bat proyek test --java -Xss2M -n sireum-proyek --par --sha3 --ignore-runtime --slice hamr-sysml-frontend --classes org.sireum.hamr.sysml.TestFrontEnd_Inspecta . || goto :error
+          rem the new front end (hamr-sysml-kerml), not in the slice above
+          call bin\sireum.bat proyek test --java -Xss2M -n sireum-proyek --par --sha3 --ignore-runtime --slice hamr-sysml-kerml --packages org.sireum.hamr.sysml.kerml . || goto :error
           goto :EOF
           :error
           exit /b 1

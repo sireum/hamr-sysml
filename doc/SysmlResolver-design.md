@@ -1,7 +1,7 @@
 # SysML/KerML Resolver Design: Port the Pilot Implementation's Semantics
 
-**Status:** draft, 2026-12-17. Phase 0 is done, except one model fix; of the front end itself, only the
-Xpect test reader is written. Revised after one Codex review. Decided so far:
+**Status:** draft, 2026-12-17. Phase 0 is done, except one model fix and running the pilot on the HAMR
+models in CI; of the front end itself, only the Xpect test reader is written. Revised after one Codex review. Decided so far:
 
 - Base the resolver on the pilot implementation, and support KerML files.
 - Port the pilot's resolution code to Slang (option B), rather than calling its Java code.
@@ -312,6 +312,9 @@ is defined on top of KerML, so a SysML `part def` is an element whose kind speci
   pilot does with `isInstance`. The EMF classes are not ported.
 - **Relationships are explicit:** membership (with visibility), import, specialization, subsetting,
   redefinition, feature typing, conjugation, feature chaining.
+- **Positions as the pilot counts them.** Offsets and lengths that are compared with the pilot's count
+  UTF-16 code units, as Java strings do; Slang's `C` is a whole code point, so a character outside the
+  Basic Multilingual Plane counts once in Slang and twice in the pilot.
 - **Ids instead of object references.** The model is a cyclic graph, and Slang's immutable types
   cannot be cyclic. Elements refer to each other by id: a file index plus an index within the file.
 - **The per-file model is immutable,** so parsing and building it stay parallel and cacheable per
@@ -537,7 +540,9 @@ memory is spent where it buys speed:
    comments: 492 `errors`, 279 `noErrors`, 236 `scope`, 194 `linkedName` and 75 `warnings`. None of them
    are AADL models. This needs a reader for the format that also sets up what each test asks for: the
    other files it loads and its restricted global scope. `linkedName` says what a reference resolves
-   to; `scope` lists the names visible at a point, so it tests listing a scope, not resolving a name.
+   to. `scope` lists the names visible at a point: without `...` it compares the whole listing of the
+   scope; with `...` it only checks that each listed name resolves in the scope (and that names marked
+   `!` do not), so it tests lookup, not listing.
    The error tests check messages, so the port keeps the pilot's wording. Every file also checks that
    no issue is reported outside the lines its `errors`, `warnings` and `noErrors` statements cover.
 
@@ -545,7 +550,8 @@ memory is spent where it buys speed:
    statement's target and next line are found, how expectations are split and compared. It was checked
    against the pilot: run on its own tests as Xpect sets them up, the pilot's results match every
    expectation the reader found, in all files the pilot runs (`queryx/failing` is not run by the pilot,
-   and fails).
+   and fails). It reports what it does not support, such as comments inside an `XPECT` statement,
+   rather than reading it differently.
 2. **Comparison with the pilot.** Run both over the standard library, the pilot's 313 example files and
    every HAMR model, and compare what each reference resolves to. The pilot runner lists every reference
    with its target. References are matched by file, position and role, and targets by file and position.
@@ -563,7 +569,7 @@ memory is spent where it buys speed:
 
 | Phase | Content | Done when |
 |---|---|---|
-| 0 | *Done:* list the pilot code the port needs (F4), with its license headers; extend the pilot runner to list references and targets; regenerate `hamr-sysml-parser` from pilot 2026-10 (released as `4.20261216.d903d4d`); write the Xpect reader; fix the models (D6), except `GumboC` | the size of the port is known and accepted; the current front end passes its tests on the new parser; all the pilot's test and example files parse as they should; the pilot reports no errors on any HAMR model, and CI checks it |
+| 0 | *Done:* list the pilot code the port needs (F4), with its license headers; extend the pilot runner to list references and targets; regenerate `hamr-sysml-parser` from pilot 2026-10 (released as `4.20261216.d903d4d`); write the Xpect reader; fix the models (D6), except `GumboC`. *To do:* run the pilot on the HAMR models in CI | the size of the port is known and accepted; the current front end passes its tests on the new parser; all the pilot's test and example files parse as they should; the pilot reports no errors on any HAMR model, and CI checks it |
 | 1 | Element model; builders for KerML and SysML, including the elements added after parsing | the standard library, the pilot's examples and all HAMR models build; their owners, memberships and flags match the pilot's |
 | 2 | Lookup, inheritance, effective names, implied elements, and the evaluation that resolution needs | every reference in the standard library, the examples and the HAMR models resolves to the same element as in the pilot, in any order; `scope` and `linkedName` tests pass; speed and memory are measured and acceptable |
 | 3 | GUMBO blocks; property values; translation to AIR, except KerML data types; the new front end behind an option | identical AIR for all HAMR models, and the existing front-end tests pass with it |

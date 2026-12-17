@@ -7,7 +7,7 @@ import org.sireum.message.{Position, Reporter}
 /** Reads the Xpect test files of the OMG SysML v2 pilot implementation (`*.kerml.xt`, `*.sysml.xt`): their
   * setup and their XPECT statements, as the Xpect framework (0.3) interprets them. It does not run them:
   * a test runner gets the actual results (issues, scopes, link targets) from a front end, and compares them
-  * with [[Xpect.matches]] and [[Xpect.matchesText]].
+  * with [[Xpect.matches]], [[Xpect.matchesText]] and [[Xpect.Test.issuesOnLine]].
   *
   * How Xpect interprets a file, as followed here:
   *  - A statement is `XPECT [!] [FIXME] method [at OFFSET] ( --> expectation | SEP <lines> SEP )`, where
@@ -15,11 +15,18 @@ import org.sireum.message.{Position, Reporter}
   *    comment of the test's language: a line note, a block note or a block comment.
   *  - The statement's target is the first match of OFFSET after the statement (`|` in OFFSET marks the
   *    exact position within the match), or else the first token after the statement.
-  *  - Its next line is the line of the first token after the statement. Issues are matched to statements
-  *    by that line: an issue whose range overlaps it, with a severity the method consumes.
+  *  - Its next line is the line of the first token after the statement. Issues are mapped to lines: an
+  *    issue whose range overlaps a statement's next line, with a severity that statement consumes.
   *  - An issue that no statement consumes makes the whole file fail.
   *  - Expectations are split into items (lines, or comma-separated values). Items are compared without
   *    whitespace; `!x` means x must not occur and `...` allows other values.
+  *
+  * Offsets count UTF-16 code units, as Java strings and Xtext do, so they can be compared with the pilot's.
+  *
+  * Known differences from Xpect, none of which the pilot's tests use: comments between the words of an
+  * XPECT statement are not allowed; an actual value containing a comment delimiter is not escaped
+  * before it is compared; `linkedFragment`, `linkedFragments` and setup components other than the
+  * resource set (such as ignored issues) are reported as unsupported.
   */
 object Xpect {
 
@@ -35,13 +42,13 @@ object Xpect {
     "NoExpectation"
     // errors, warnings, infos, issues, exportedObjects: one item per line
     "Lines"
-    // scope, linkedFragments: comma-separated values
+    // scope: comma-separated values
     "Values"
-    // linkedName, linkedFragment: the whole text
+    // linkedName: the whole text
     "Text"
   }
 
-  /** A range of characters in a test file. */
+  /** A range of a test file, in UTF-16 code units. */
   @datatype class Region(val offset: Z, val length: Z) {
     @strictpure def end: Z = offset + length
 
@@ -56,14 +63,18 @@ object Xpect {
     @strictpure def normalized: String = normalize(text)
   }
 
+  /** An issue that a front end reports in a test file: its severity, range, and text as Xpect formats it,
+    * `"message" at "text of the range"`. */
+  @datatype class Issue(val severity: Severity.Type, val offset: Z, val length: Z, val text: String)
+
   /** An XPECT statement.
     *
     * @param method      the method name as written, e.g. `errors` or `scope`
-    * @param ignore      `XPECT!`: Xpect does not run the statement
-    * @param fixme       `XPECT FIXME`: the statement is expected to fail
+    * @param ignore      `XPECT!`: Xpect does not run the statement, but it still consumes issues
+    * @param fixme       `XPECT FIXME`: the statement is expected to fail, and fails if it passes
     * @param region      from `XPECT` to the end of the expectation (Xpect's "extended region")
     * @param at          the OFFSET argument after `at`, as written but without quotes
-    * @param target      the offset the statement applies to (see [[Xpect]])
+    * @param target      the offset the statement applies to (see [[Xpect]]), or -1 if there is none
     * @param nextLine    the line of the first token after the statement, without its line break
     * @param expectation the expectation text, with a multi-line expectation's indentation removed
     * @param items       the expectation split per the method's [[Shape]]
@@ -82,26 +93,42 @@ object Xpect {
     @strictpure def consumes: ISZ[Severity.Type] = Xpect.consumes(method)
   }
 
-  /** A file of the setup's ResourceSet: `None()` for `ThisFile`, else the path as written in `File`. */
-  @datatype class SetupFile(val path: Option[String])
+  /** A resource of the setup: the test file itself, or a file loaded from `from` (else from `name`), with
+    * `name` as its resource name when given. Paths starting with `/` are relative to the test project,
+    * others to the test file's folder. */
+  @datatype class SetupFile(val isThisFile: B, val name: Option[String], val from: Option[String]) {
+    @strictpure def source: Option[String] = if (from.nonEmpty) from else name
+  }
 
-  /** A test file: the suite (the Java test class), the files to load, and the statements in file order. */
-  @datatype class Test(val suite: String, val resourceSet: ISZ[SetupFile], val statements: ISZ[Statement]) {
+  /** A test file: the suite (the Java test class), whether `XPECT_IGNORE` makes Xpect skip it, the
+    * resources to load, and the statements in file order. */
+  @datatype class Test(val suite: String, val ignore: B, val resourceSet: ISZ[SetupFile], val statements: ISZ[Statement]) {
 
-    /** Whether an issue at offset with length and severity is consumed by some statement (see [[Xpect]]). */
+    /** Whether some statement consumes an issue with severity at offset with length (see [[Xpect]]). */
     @pure def consumes(severity: Severity.Type, offset: Z, length: Z): B = {
-      for (s <- statements if !s.ignore && ops.ISZOps(s.consumes).contains(severity) && s.nextLine.overlaps(offset, length)) {
+      for (s <- statements if ops.ISZOps(s.consumes).contains(severity) && s.nextLine.overlaps(offset, length)) {
         return T
       }
       return F
+    }
+
+    /** The issues Xpect maps to line: those overlapping it with a severity that some statement whose next
+      * line is line consumes. A `noErrors`-style statement fails if there is any, whatever its severity;
+      * an `errors`-style statement compares those with its own severities. */
+    @pure def issuesOnLine(line: Region, issues: ISZ[Issue]): ISZ[Issue] = {
+      var severities = ISZ[Severity.Type]()
+      for (s <- statements if s.nextLine == line; v <- s.consumes if !ops.ISZOps(severities).contains(v)) {
+        severities = severities :+ v
+      }
+      return for (i <- issues if ops.ISZOps(severities).contains(i.severity) && line.overlaps(i.offset, i.length)) yield i
     }
   }
 
   @strictpure def shape(method: String): Shape.Type =
     if (method == "errors" || method == "warnings" || method == "infos" || method == "issues" ||
       method == "exportedObjects") Shape.Lines
-    else if (method == "scope" || method == "linkedFragments") Shape.Values
-    else if (method == "linkedName" || method == "linkedFragment") Shape.Text
+    else if (method == "scope") Shape.Values
+    else if (method == "linkedName") Shape.Text
     else Shape.NoExpectation
 
   /** The severities of the issues a method consumes (Xpect's `@ConsumedIssues`). */
@@ -113,63 +140,112 @@ object Xpect {
     else ISZ()
 
   /** Whether a method takes `('at' OFFSET)?` (Xpect's `@ParameterParser`). */
-  @strictpure def hasOffset(method: String): B =
-    method == "scope" || method == "linkedName" || method == "linkedFragment" || method == "linkedFragments"
+  @strictpure def hasOffset(method: String): B = method == "scope" || method == "linkedName"
 
-  /** The methods the pilot's tests can use: Xpect's validation, linking, scoping and indexing tests. */
+  /** The methods supported: Xpect's validation tests, and the scoping, linking and indexing tests the
+    * pilot's tests use. */
   @strictpure def isKnownMethod(method: String): B =
     shape(method) != Shape.NoExpectation || consumes(method).nonEmpty
 
-  @strictpure def isWhitespace(c: C): B =
-    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\u000B'
+  /** Java's Character.isWhitespace, used by Xpect for expectation regions, items and indentation. */
+  @strictpure def isJavaWhitespace(c: C): B =
+    c == ' ' || ('\t' <= c && c <= '\r') || ('\u001C' <= c && c <= '\u001F') || c == '\u1680' ||
+      ('\u2000' <= c && c <= '\u2006') || ('\u2008' <= c && c <= '\u200A') || c == '\u2028' || c == '\u2029' ||
+      c == '\u205F' || c == '\u3000'
+
+  /** `\s` of Java regular expressions, used by Xpect to normalize items and to parse parameters. */
+  @strictpure def isRegexSpace(c: C): B = c == ' ' || ('\t' <= c && c <= '\r')
+
+  /** The WS terminal of the KerML, SysML and Xpect grammars. */
+  @strictpure def isLexSpace(c: C): B = c == ' ' || c == '\t' || c == '\r' || c == '\n'
 
   @strictpure def isIdStart(c: C): B = ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || c == '_'
 
   @strictpure def isIdPart(c: C): B = isIdStart(c) || ('0' <= c && c <= '9')
 
+  /** The UTF-16 code units of s, each as a C: a character outside the Basic Multilingual Plane becomes
+    * its two surrogates. conversions.String.fromCis turns such a sequence back into s. */
+  @pure def utf16(s: String): ISZ[C] = {
+    val cis = conversions.String.toCis(s)
+    var n: Z = 0
+    for (c <- cis) {
+      n = n + (if (c.toZ > 0xFFFF) 2 else 1)
+    }
+    if (n == cis.size) {
+      return cis
+    }
+    val r = MSZ.create(n, ' ')
+    var i: Z = 0
+    for (c <- cis) {
+      val z = c.toZ
+      if (z > 0xFFFF) {
+        val v = z - 0x10000
+        r(i) = conversions.U32.toC(conversions.Z.toU32(0xD800 + v / 0x400))
+        r(i + 1) = conversions.U32.toC(conversions.Z.toU32(0xDC00 + v % 0x400))
+        i = i + 2
+      } else {
+        r(i) = c
+        i = i + 1
+      }
+    }
+    return r.toIS
+  }
+
   /** An item without whitespace, as Xpect compares items (case-sensitive, whitespace-insensitive). */
   @pure def normalize(s: String): String = {
     val cis = conversions.String.toCis(s)
-    var r = ISZ[C]()
-    for (c <- cis if !isWhitespace(c)) {
-      r = r :+ c
+    var n: Z = 0
+    for (c <- cis if !isRegexSpace(c)) {
+      n = n + 1
     }
-    return conversions.String.fromCis(r)
+    if (n == cis.size) {
+      return s
+    }
+    val r = MSZ.create(n, ' ')
+    var i: Z = 0
+    for (c <- cis if !isRegexSpace(c)) {
+      r(i) = c
+      i = i + 1
+    }
+    return conversions.String.fromCms(r)
   }
 
   /** Whether actual values match expected items, as Xpect's unordered comparison does: without negated
     * items or wildcards, the two must be equal as multisets; otherwise every plain item must occur in
     * actual and no negated item may occur. */
   @pure def matches(expected: ISZ[Item], actual: ISZ[String]): B = {
-    val act: ISZ[String] = for (a <- actual) yield normalize(a)
-    if (ops.ISZOps(expected).forall((i: Item) => i.isPure)) {
-      var remaining = act
-      for (i <- expected) {
-        val n = i.normalized
-        val k = ops.ISZOps(remaining).indexOf(n)
-        if (k >= remaining.size) {
-          return F
-        }
-        remaining = ops.ISZOps(remaining).slice(0, k) ++ ops.ISZOps(remaining).slice(k + 1, remaining.size)
-      }
-      return remaining.isEmpty
+    var counts = HashMap.empty[String, Z]
+    for (a <- actual) {
+      val n = normalize(a)
+      counts = counts + n ~> (counts.get(n).getOrElse(0) + 1)
     }
-    val actOps = ops.ISZOps(act)
-    for (i <- expected if !i.wildcard) {
-      val found = actOps.contains(i.normalized)
-      if (i.negated && found) {
+    if (ops.ISZOps(expected).forall((i: Item) => i.isPure)) {
+      if (expected.size != actual.size) {
         return F
       }
-      if (!i.negated && !found) {
+      for (i <- expected) {
+        val n = i.normalized
+        val k = counts.get(n).getOrElse(0)
+        if (k == 0) {
+          return F
+        }
+        counts = counts + n ~> (k - 1)
+      }
+      return T
+    }
+    for (i <- expected if !i.wildcard) {
+      val found = counts.get(i.normalized).getOrElse(0) > 0
+      if (i.negated == found) {
         return F
       }
     }
     return T
   }
 
-  /** Whether an actual string matches a [[Shape.Text]] expectation, ignoring whitespace. */
+  /** Whether an actual string matches a [[Shape.Text]] expectation, ignoring whitespace. Xpect does not
+    * accept an empty actual value. */
   @pure def matchesText(expectation: String, actual: String): B = {
-    return normalize(expectation) == normalize(actual)
+    return actual.size > 0 && normalize(expectation) == normalize(actual)
   }
 
   /** The values a scope expectation compares with. When it has a wildcard, Xpect compares only the listed
@@ -195,6 +271,7 @@ object Xpect {
     def add(): Unit = {
       val text = conversions.String.fromCis(item)
       r = r :+ Item(text = text, negated = neg, wildcard = !escaped && !neg && text == "...")
+      return
     }
 
     for (c0 <- conversions.String.toCis(expectation)) {
@@ -210,7 +287,7 @@ object Xpect {
           item = ISZ()
           ws = ISZ()
           skip = T
-        } else if (isWhitespace(c)) {
+        } else if (isJavaWhitespace(c)) {
           ws = ws :+ c
           skip = T
         } else if (c == '!' && item.isEmpty) {
@@ -248,7 +325,8 @@ object Xpect {
   /** A token of the test's language, enough to tell hidden tokens (whitespace and notes) from others. */
   @datatype class Token(val offset: Z, val length: Z, val hidden: B)
 
-  /** The test file's text, with the line and token operations Xpect uses. */
+  /** The test file's text as UTF-16 code units (see [[utf16]]), with the line and token operations Xpect
+    * uses. */
   @datatype class Text(val cis: ISZ[C]) {
 
     @strictpure def size: Z = cis.size
@@ -283,7 +361,7 @@ object Xpect {
 
     /** Java's String.indexOf(s, from). */
     @pure def indexOfString(s: String, from: Z): Z = {
-      val other = conversions.String.toCis(s)
+      val other = utf16(s)
       var i: Z = if (from < 0) 0 else from
       while (i + other.size <= cis.size) {
         var j = 0
@@ -323,7 +401,7 @@ object Xpect {
     }
 
     @pure def startsWith(offset: Z, s: String): B = {
-      val other = conversions.String.toCis(s)
+      val other = utf16(s)
       if (offset < 0 || offset + other.size > cis.size) {
         return F
       }
@@ -337,11 +415,13 @@ object Xpect {
 
     /** The tokens of the file: whitespace, line notes and block notes are hidden; block comments, strings
       * and names are single tokens; any other character is a token by itself, except that a run of
-      * identifier characters is one token. */
+      * identifier characters is one token. An unterminated block note or comment is a lexical error that
+      * takes the rest of the file, as in the pilot's lexer, so no token follows it. */
     @pure def tokens: ISZ[Token] = {
-      var r = ISZ[Token]()
-      var i = 0
       val n = cis.size
+      val r = MSZ.create(n, Token(offset = 0, length = 0, hidden = F))
+      var count: Z = 0
+      var i: Z = 0
 
       def closeComment(start: Z): Z = {
         val e = indexOfString("*/", start)
@@ -363,20 +443,19 @@ object Xpect {
         val c = cis(i)
         var end = i + 1
         var hidden = F
-        if (isWhitespace(c)) {
-          while (end < n && isWhitespace(cis(end))) {
+        if (isLexSpace(c)) {
+          while (end < n && isLexSpace(cis(end))) {
             end = end + 1
           }
           hidden = T
-        } else if (startsWith(i, "//*") && indexOfString("*/", i + 3) >= 0) {
-          end = closeComment(i + 3)
-          hidden = T
+        } else if (startsWith(i, "//*") || startsWith(i, "/*")) {
+          val bodyStart: Z = if (cis(i + 1) == '/') i + 3 else i + 2
+          end = closeComment(bodyStart)
+          hidden = cis(i + 1) == '/' || indexOfString("*/", bodyStart) < 0
         } else if (startsWith(i, "//")) {
           val nl = indexOf('\n', i)
           end = if (nl < 0) n else nl + 1
           hidden = T
-        } else if (startsWith(i, "/*")) {
-          end = closeComment(i + 2)
         } else if (c == '"' || c == '\'') {
           end = quoted(i, c)
         } else if (isIdPart(c)) {
@@ -384,10 +463,12 @@ object Xpect {
             end = end + 1
           }
         }
-        r = r :+ Token(i, end - i, hidden)
+        r(count) = Token(offset = i, length = end - i, hidden = hidden)
+        count = count + 1
         i = end
       }
-      return r
+      val all: ISZ[Token] = r.toIS
+      return ops.ISZOps(all).slice(0, count)
     }
   }
 
@@ -427,12 +508,14 @@ object Xpect {
                         val at: Option[String],
                         val expectation: Option[String])
 
-  /** Reads a test file. Problems that Xpect would also reject (a missing setup, an OFFSET not found, an
-    * unknown method) are reported as errors at their position, with uri. */
+  /** Reads a test file. Problems that make Xpect reject a file or a statement (a missing setup, an OFFSET
+    * not found, no line after a statement, an unknown method) are reported as errors at their position,
+    * with uri; positions count UTF-16 code units. */
   @pure def read(uri: String, content: String, reporter: Reporter): Option[Test] = {
-    val text = Text(conversions.String.toCis(content))
+    val text = Text(utf16(content))
 
-    @strictpure def pos(offset: Z, length: Z): Option[Position] = position(text, uri, offset, length)
+    @strictpure def pos(offset: Z, length: Z): Option[Position] =
+      position(text = text, uri = uri, offset = offset, length = length)
 
     // the setup
     val setupStart = text.indexOfString("XPECT_SETUP", 0)
@@ -454,31 +537,46 @@ object Xpect {
     }
     val (suite, resourceSet): (String, ISZ[SetupFile]) = setup.left
 
+    def isWordAt(start: Z, length: Z): B = {
+      return (start == 0 || !isIdPart(text.cis(start - 1))) &&
+        (start + length >= text.size || !isIdPart(text.cis(start + length)))
+    }
+
+    def skipSpace(k: Z): Z = {
+      var m = k
+      while (m < text.size && isLexSpace(text.cis(m))) {
+        m = m + 1
+      }
+      return m
+    }
+
+    // XPECT_IGNORE: Xpect skips the whole file
+    var ignoreFile = F
+    var g = text.indexOfString("XPECT_IGNORE", 0)
+    while (g >= 0 && !ignoreFile) {
+      ignoreFile = isWordAt(g, 12) && !(g >= setupStart && g < setupEnd)
+      g = text.indexOfString("XPECT_IGNORE", g + 12)
+    }
+
     // the statements, without their targets
     var found = ISZ[Found]()
     var i = text.indexOfString("XPECT", 0)
     while (i >= 0) {
       val start = i
-      var j = i + 5
-      val isWord = (start == 0 || !isIdPart(text.cis(start - 1))) && (j >= text.size || !isIdPart(text.cis(j)))
-      if (isWord && !(start >= setupStart && start < setupEnd)) {
-        def skipWs(k: Z): Z = {
-          var m = k
-          while (m < text.size && isWhitespace(text.cis(m))) {
-            m = m + 1
-          }
-          return m
-        }
-        j = skipWs(j)
+      if (isWordAt(start, 5) && !(start >= setupStart && start < setupEnd)) {
+        var j = skipSpace(start + 5)
         var ignore = F
         if (j < text.size && text.cis(j) == '!') {
           ignore = T
-          j = skipWs(j + 1)
+          j = skipSpace(j + 1)
         }
         var fixme = F
-        if (text.startsWith(j, "FIXME") && (j + 5 >= text.size || !isIdPart(text.cis(j + 5)))) {
+        if (text.startsWith(j, "FIXME") && isWordAt(j, 5)) {
           fixme = T
-          j = skipWs(j + 5)
+          j = skipSpace(j + 5)
+        }
+        if (j < text.size && text.cis(j) == '^') {
+          j = j + 1
         }
         val mStart = j
         while (j < text.size && isIdPart(text.cis(j))) {
@@ -489,9 +587,10 @@ object Xpect {
         } else {
           val method = text.substring(mStart, j)
           if (!isKnownMethod(method)) {
-            reporter.error(pos(mStart, j - mStart), kind, s"Unknown XPECT method '$method'")
+            reporter.error(pos(mStart, j - mStart), kind, s"Unknown or unsupported XPECT method '$method'")
           }
-          found = found :+ statement(text, uri, method, ignore, fixme, Region(start, j - start), reporter)
+          found = found :+ statement(text = text, uri = uri, method = method, ignore = ignore, fixme = fixme,
+            node = Region(start, j - start), reporter = reporter)
         }
       }
       i = text.indexOfString("XPECT", start + 5)
@@ -520,9 +619,13 @@ object Xpect {
           val s = text.currentLineStart(o)
           Region(s, text.currentLineEnd(o) - s)
         } else {
-          Region(text.size, 0)
+          Region(-1, 0)
         }
-      val target: Z = f.at match {
+      if (next >= tokens.size && consumes(f.method).nonEmpty) {
+        reporter.error(pos(f.node.offset, f.node.length), kind, "No line with non-hidden tokens after the statement")
+      }
+      var target: Z = -1
+      f.at match {
         case Some(at0) =>
           val bar = ops.StringOps(at0).indexOf('|')
           val (at, add): (String, Z) =
@@ -538,14 +641,17 @@ object Xpect {
           }
           if (result < 0) {
             reporter.error(pos(f.node.offset, f.node.length), kind, s"OFFSET '$at' not found")
-            -1
           } else {
-            result + add
+            target = result + add
           }
         case _ =>
-          if (k < tokens.size && !tokens(k).hidden) tokens(k).offset
-          else if (next < tokens.size) tokens(next).offset
-          else -1
+          if (k < tokens.size && !tokens(k).hidden) {
+            target = tokens(k).offset
+          } else if (next < tokens.size) {
+            target = tokens(next).offset
+          } else if (hasOffset(f.method)) {
+            reporter.error(pos(f.node.offset, f.node.length), kind, "End of file reached while looking for the OFFSET")
+          }
       }
       val items: ISZ[Item] = f.expectation match {
         case Some(e) =>
@@ -561,21 +667,23 @@ object Xpect {
         at = f.at, target = target, nextLine = nextLine, expectation = f.expectation, items = items)
     }
 
-    return Some(Test(suite = suite, resourceSet = resourceSet, statements = statements))
+    return Some(Test(suite = suite, ignore = ignoreFile, resourceSet = resourceSet, statements = statements))
   }
 
   val kind: String = "Xpect"
 
-  /** The position of offset until offset + length in a test file; lines and columns count from 1. */
+  /** The position of offset until offset + length in a test file; lines and columns count from 1, and
+    * columns and offsets count UTF-16 code units. */
   @pure def position(text: Text, uri: String, offset: Z, length: Z): Option[Position] = {
     var line: Z = 1
     for (i <- 0 until (if (offset < text.size) offset else text.size) if text.cis(i) == '\n') {
       line = line + 1
     }
     val column = offset - (text.lastIndexOf('\n', offset - 1) + 1) + 1
-    return Some(message.FlatPos(Some(uri), conversions.Z.toU32(line), conversions.Z.toU32(column),
-      conversions.Z.toU32(line), conversions.Z.toU32(column + length), conversions.Z.toU32(offset),
-      conversions.Z.toU32(length)))
+    return Some(message.FlatPos(uriOpt = Some(uri), beginLine32 = conversions.Z.toU32(line),
+      beginColumn32 = conversions.Z.toU32(column), endLine32 = conversions.Z.toU32(line),
+      endColumn32 = conversions.Z.toU32(column + length), offset32 = conversions.Z.toU32(offset),
+      length32 = conversions.Z.toU32(length)))
   }
 
   /** Finds a statement's parameter and expectation, as Xpect's ParameterRegionProvider,
@@ -598,14 +706,14 @@ object Xpect {
     val sl = text.indexOfString("-->", paramStart)
     if (sl >= 0 && sl < paramEnd) {
       var tokenStart = sl + 3
-      if (tokenStart < paramEnd && isWhitespace(text.cis(tokenStart))) {
+      if (tokenStart < paramEnd && isJavaWhitespace(text.cis(tokenStart))) {
         tokenStart = tokenStart + 1
       }
       expectationRegion = Some(Region(tokenStart, paramEnd - tokenStart))
       separatorOffset = sl
     } else {
       var openingEnd = paramEnd
-      while (openingEnd > 0 && openingEnd < text.size && isWhitespace(text.cis(openingEnd))) {
+      while (openingEnd > 0 && openingEnd < text.size && isJavaWhitespace(text.cis(openingEnd))) {
         openingEnd = openingEnd - 1
       }
       if (openingEnd < text.size) {
@@ -623,7 +731,7 @@ object Xpect {
             val prefix = text.substring(text.currentLineStart(node.offset), node.offset)
             val start = text.nextLineStart(paramStart)
             val end = text.previousLineEnd(closing)
-            indentation = findIndentation(text, prefix, start, end)
+            indentation = findIndentation(text = text, prefix0 = prefix, offset = start, end = end)
             expectationRegion = Some(Region(start, end - start))
             separatorOffset = openingEnd + 1 - sepLength
             multiLine = T
@@ -632,28 +740,50 @@ object Xpect {
       }
     }
 
-    // the parameter: from the method to the expectation's separator or the end of the line
+    // the parameter: from the method to the expectation's separator or the end of the line. Xpect ignores
+    // the parameter text of methods without parameters, such as the "-" of "errors --->".
     val pEnd: Z = if (separatorOffset < paramEnd) separatorOffset else paramEnd
-    val param = ops.StringOps(text.substring(paramStart, pEnd)).trim
     var at: Option[String] = None()
-    if (hasOffset(method) && ops.StringOps(param).startsWith("at")) {
-      val rest = conversions.String.toCis(param)
-      if (rest.size > 2 && isWhitespace(rest(2))) {
-        val v = ops.StringOps(ops.StringOps.substring(rest, 2, rest.size)).trim
-        val vcis = conversions.String.toCis(v)
-        if (vcis.nonEmpty && vcis(0) == '\'') {
-          val close = ops.StringOps(v).indexOfFrom('\'', 1)
-          at = Some(ops.StringOps(v).substring(1, if (close >= 0) close else v.size))
-        } else {
-          var e: Z = 0
-          while (e < vcis.size && !isWhitespace(vcis(e))) {
+    if (hasOffset(method)) {
+      val param = utf16(text.substring(paramStart, pEnd))
+      var p: Z = 0
+      while (p < param.size && isRegexSpace(param(p))) {
+        p = p + 1
+      }
+      if (p < param.size) {
+        if (p + 2 <= param.size && param(p) == 'a' && param(p + 1) == 't') {
+          // 'at' OFFSET, where OFFSET is '...' or a run of non-space characters
+          p = p + 2
+          while (p < param.size && isRegexSpace(param(p))) {
+            p = p + 1
+          }
+          var e = p
+          if (p < param.size && param(p) == '\'') {
+            e = p + 1
+            while (e < param.size && param(e) != '\'') {
+              e = e + 1
+            }
+            at = Some(ops.StringOps.substring(param, p + 1, e))
+            e = e + 1
+          } else {
+            while (e < param.size && !isRegexSpace(param(e))) {
+              e = e + 1
+            }
+            at = Some(ops.StringOps.substring(param, p, e))
+          }
+          while (e < param.size && isRegexSpace(param(e))) {
             e = e + 1
           }
-          at = Some(ops.StringOps.substring(vcis, 0, e))
+          if (e < param.size || at == Some("")) {
+            reporter.error(position(text = text, uri = uri, offset = paramStart, length = pEnd - paramStart), kind,
+              s"Invalid parameter of XPECT $method; expected: ('at' OFFSET)?")
+          }
+        } else {
+          reporter.error(position(text = text, uri = uri, offset = paramStart, length = pEnd - paramStart), kind,
+            s"Invalid parameter of XPECT $method; expected: ('at' OFFSET)?")
         }
       }
     }
-    // Xpect ignores the parameter text of methods without parameters, such as the "-" of "errors --->"
 
     val (regionEnd, expectation): (Z, Option[String]) = expectationRegion match {
       case Some(r) =>
@@ -692,7 +822,13 @@ object Xpect {
     if (end <= offset) {
       return ""
     }
-    val prefix = ops.StringOps(prefix0).trimTrailing
+    // Java's trimRight with Character.isWhitespace
+    val pcis = conversions.String.toCis(prefix0)
+    var pe = pcis.size
+    while (pe > 0 && isJavaWhitespace(pcis(pe - 1))) {
+      pe = pe - 1
+    }
+    val prefix = ops.StringOps.substring(pcis, 0, pe)
     var prefixed = ISZ[String]()
     var unprefixed = ISZ[String]()
     for (line <- splitIntoLines(text.substring(offset, end))) {
@@ -715,7 +851,7 @@ object Xpect {
         return conversions.String.fromCis(result)
       }
       val c = first(i)
-      if (!isWhitespace(c) || c == '\n') {
+      if (!isJavaWhitespace(c) || c == '\n') {
         return conversions.String.fromCis(result)
       }
       for (j <- 1 until lines.size) {
@@ -734,7 +870,7 @@ object Xpect {
   @datatype class SetupTok(val offset: Z, val kind: C, val text: String)
 
   /** A setup component `Name literal* { assignment* }`, or an assignment `key = "value"` / `key = Component`. */
-  @datatype class SetupNode(val name: String, val literals: ISZ[String], val children: ISZ[SetupNode],
+  @datatype class SetupNode(val offset: Z, val name: String, val literals: ISZ[String], val children: ISZ[SetupNode],
                             val key: Option[String], val value: Option[String])
 
   /** Parses the components of XPECT_SETUP (Xpect's grammar rules Assignment and Component). */
@@ -748,7 +884,8 @@ object Xpect {
         if (t.kind == 'i' && k + 1 < toks.size && toks(k + 1).kind == '=') {
           k = k + 2
           if (k < toks.size && toks(k).kind == 's') {
-            r = r :+ SetupNode(name = "", literals = ISZ(), children = ISZ(), key = Some(t.text), value = Some(toks(k).text))
+            r = r :+ SetupNode(offset = t.offset, name = "", literals = ISZ(), children = ISZ(), key = Some(t.text),
+              value = Some(toks(k).text))
             k = k + 1
           } else {
             val n = component()
@@ -765,6 +902,7 @@ object Xpect {
 
     /** Name? literal* { Assignment* } */
     def component(): SetupNode = {
+      val offset: Z = if (k < toks.size) toks(k).offset else end
       var name: String = ""
       if (k < toks.size && toks(k).kind == 'i') {
         name = toks(k).text
@@ -785,18 +923,40 @@ object Xpect {
           error = Some((if (k < toks.size) toks(k).offset else end, "Missing '}' in XPECT_SETUP"))
         }
       }
-      return SetupNode(name = name, literals = literals, children = children, key = None(), value = None())
+      return SetupNode(offset = offset, name = name, literals = literals, children = children, key = None(), value = None())
     }
   }
 
-  /** The XPECT_SETUP section between start and end: `Suite <components>`, of which only the suite and the
-    * ResourceSet's files are kept. */
+  /** A resource of the setup (`ThisFile` or `File`), or an error. */
+  @pure def setupFile(n: SetupNode): Either[SetupFile, (Z, String)] = {
+    val name: Option[String] = if (n.literals.nonEmpty) Some(n.literals(0)) else None()
+    var from: Option[String] = None()
+    for (c <- n.children) {
+      if (c.key == Some("from") && c.value.nonEmpty) {
+        from = c.value
+      } else {
+        return Either.Right((c.offset, s"Unsupported setting of ${n.name} in XPECT_SETUP"))
+      }
+    }
+    if (n.name == "ThisFile") {
+      return Either.Left(SetupFile(isThisFile = T, name = name, from = from))
+    }
+    if (name.isEmpty && from.isEmpty) {
+      return Either.Right((n.offset, "A File without a path in XPECT_SETUP"))
+    }
+    return Either.Left(SetupFile(isThisFile = F, name = name, from = from))
+  }
+
+  /** The XPECT_SETUP section between start and end: `Suite <components>`. Kept are the suite and the
+    * resources: those of the ResourceSet, then ThisFile and File components outside it, then ThisFile if
+    * none was given (Xpect's ResourceSetDefaultsSetup). A Workspace only matters in Eclipse and is skipped;
+    * any other component is reported as unsupported. */
   @pure def readSetup(text: Text, start: Z, end: Z): Either[(String, ISZ[SetupFile]), (Z, String)] = {
     var toks = ISZ[SetupTok]()
     var i = start
     while (i < end) {
       val c = text.cis(i)
-      if (isWhitespace(c) || c == '*' || c == '/') {
+      if (isLexSpace(c) || c == '*' || c == '/') {
         i = i + 1
       } else if (c == '{' || c == '}' || c == '=') {
         toks = toks :+ SetupTok(i, c, "")
@@ -827,30 +987,44 @@ object Xpect {
     if (toks.isEmpty || toks(0).kind != 'i') {
       return Either.Right((start, "XPECT_SETUP without a test class"))
     }
-    val parser = SetupParser(toks, end, 1, None())
+    val parser = SetupParser(toks = toks, end = end, k = 1, error = None())
     val top = parser.assignments()
     parser.error match {
       case Some((o, m)) => return Either.Right((o, m))
       case _ =>
     }
-    for (n <- top if n.name == "ResourceSet") {
-      var files = ISZ[SetupFile]()
-      for (f <- n.children) {
-        if (f.name == "ThisFile") {
-          files = files :+ SetupFile(None())
-        } else if (f.name == "File") {
-          var from: Option[String] = if (f.literals.nonEmpty) Some(f.literals(0)) else None()
-          for (c <- f.children if c.key == Some("from")) {
-            from = c.value
-          }
-          if (from.isEmpty) {
-            return Either.Right((start, "A File in the ResourceSet without a path"))
-          }
-          files = files :+ SetupFile(from)
+    var inSet = ISZ[SetupFile]()
+    var outside = ISZ[SetupFile]()
+    var hasResourceSet = F
+    for (n <- top) {
+      if (n.name == "ResourceSet") {
+        if (hasResourceSet) {
+          return Either.Right((n.offset, "Only one ResourceSet can be configured"))
         }
+        hasResourceSet = T
+        for (f <- n.children) {
+          if (f.name == "ThisFile" || f.name == "File") {
+            setupFile(f) match {
+              case Either.Left(sf) => inSet = inSet :+ sf
+              case Either.Right((o, m)) => return Either.Right((o, m))
+            }
+          } else {
+            return Either.Right((f.offset, s"Unsupported component '${f.name}' of the ResourceSet in XPECT_SETUP"))
+          }
+        }
+      } else if (n.name == "ThisFile" || n.name == "File") {
+        setupFile(n) match {
+          case Either.Left(sf) => outside = outside :+ sf
+          case Either.Right((o, m)) => return Either.Right((o, m))
+        }
+      } else if (n.name != "Workspace") {
+        return Either.Right((n.offset, s"Unsupported component '${n.name}' in XPECT_SETUP"))
       }
-      return Either.Left((toks(0).text, files))
     }
-    return Either.Right((start, "XPECT_SETUP without a ResourceSet"))
+    var files = inSet ++ outside
+    if (!ops.ISZOps(files).exists((f: SetupFile) => f.isThisFile)) {
+      files = files :+ SetupFile(isThisFile = T, name = None(), from = None())
+    }
+    return Either.Left((toks(0).text, files))
   }
 }
