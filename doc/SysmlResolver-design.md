@@ -651,6 +651,13 @@ against the pilot (F6). If ANTLR is too slow, Sireum's LL(k) parser generator is
 replacement: some rules need unbounded lookahead (an `InstantiatedTypeMember` is a qualified name or a
 feature chain that starts with one), so the grammar would have to be reworked first (D11).
 
+*Measured (step 1, 2026-12-17)*, on the standard library (94 files), single-threaded after warm-up:
+ANTLR with LL prediction, as HAMR parses today, about 340 ms; with SLL prediction first and LL only after
+a syntax error, 25–40 ms, giving identical trees on the library and the pilot's examples; with the
+conversion to `ParseTree`, about 50 ms; with the files in parallel, about 10 ms. The pilot's own parser,
+which also builds its elements, takes about 74 ms, and loading with post-processing about 266 ms.
+Building is not measured yet; it has the difference to the pilot's 74 ms to fit in.
+
 **The element model** (D1), per file and immutable:
 
 - an element has an id (file index, element index), a class, and its **container**: the element that

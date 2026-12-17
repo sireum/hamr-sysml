@@ -5,12 +5,16 @@ import org.sireum.hamr.sysml.kerml.Pilot
 
 object XpectTestUtil {
 
-  /** Downloads the pilot release's Xpect tests and their library files into resourceDir/pilot, once per
-    * release, and returns that directory. Only the two Xpect test projects are kept. */
+  /** The parts of the pilot release the tests use: the two Xpect test projects, the standard library, and
+    * the KerML and SysML example folders. */
+  val pilotParts: ISZ[Predef.String] = ISZ("org.omg.kerml.xpect.tests", "org.omg.sysml.xpect.tests", "sysml.library", "kerml", "sysml")
+
+  /** Downloads the pilot release's parts the tests use (pilotParts) into resourceDir/pilot, once per
+    * release, and returns that directory. */
   def fetchPilotTests(resourceDir: Os.Path): Os.Path = {
     val dest = resourceDir / "pilot"
     val versionFile = dest / ".version"
-    if (!versionFile.exists || versionFile.read != Pilot.release) {
+    if (!versionFile.exists || versionFile.read != Pilot.release || pilotParts.elements.exists(p => !(dest / p).exists)) {
       dest.removeAll()
       val url = s"${Pilot.repository}/archive/refs/tags/${Pilot.release}.zip"
       println(s"Downloading $url ...")
@@ -21,7 +25,7 @@ object XpectTestUtil {
       zip.removeAll()
       val root = tmp.list(0)
       dest.mkdirAll()
-      for (p <- ISZ[Predef.String]("org.omg.kerml.xpect.tests", "org.omg.sysml.xpect.tests")) {
+      for (p <- pilotParts) {
         (root / p).moveTo(dest / p)
       }
       for (f <- root.list if ops.StringOps(f.name).startsWith("LICENSE")) {
