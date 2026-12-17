@@ -1,7 +1,9 @@
 package org.sireum.hamr.sysml.parser
 
 import org.sireum._
-import org.antlr.v4.runtime.{BaseErrorListener, CharStreams, ParserRuleContext, Recognizer}
+import org.antlr.v4.runtime.{ANTLRErrorListener, BailErrorStrategy, BaseErrorListener, CharStreams, CommonTokenStream, DefaultErrorStrategy, ParserRuleContext, Recognizer}
+import org.antlr.v4.runtime.atn.PredictionMode
+import org.antlr.v4.runtime.misc.ParseCancellationException
 import org.sireum.hamr.ir.SysmlAst.TopUnit
 
 import java.io.StringReader
@@ -34,6 +36,27 @@ object SysMLParser_Ext {
     }
   }
 
+  /** Parses with ANTLR's SLL prediction first, which is much faster, and only if that fails parses again
+    * with full LL prediction and listener, so errors are reported exactly as before. When SLL succeeds on
+    * input that is not ambiguous for the grammar, its tree is the one LL would give; on the pilot's
+    * library and examples the two give identical trees (hamr-sysml-kerml's ParserTest). */
+  def twoStage[P <: org.antlr.v4.runtime.Parser](parser: P, tokens: CommonTokenStream, listener: ANTLRErrorListener)
+                                                 (entry: P => ParserRuleContext): ParserRuleContext = {
+    parser.getInterpreter.setPredictionMode(PredictionMode.SLL)
+    parser.setErrorHandler(new BailErrorStrategy)
+    try {
+      return entry(parser)
+    } catch {
+      case _: ParseCancellationException =>
+    }
+    tokens.seek(0)
+    parser.reset()
+    parser.getInterpreter.setPredictionMode(PredictionMode.LL)
+    parser.setErrorHandler(new DefaultErrorStrategy)
+    parser.addErrorListener(listener)
+    entry(parser)
+  }
+
   def parseSK(uriOpt: Option[String], content: String, isSysML: B, reporter: message.Reporter): ParserRuleContext = {
     def parseK(uriOpt: Option[String], content: String, reporter: message.Reporter): ParserRuleContext= {
       val docInfo = message.DocInfo.create(uriOpt, content)
@@ -43,7 +66,7 @@ object SysMLParser_Ext {
       val tokens = new org.antlr.v4.runtime.CommonTokenStream(lexer)
       val parser = new KerMLv2Parser(tokens)
       parser.removeErrorListeners()
-      parser.addErrorListener(new BaseErrorListener {
+      val listener = new BaseErrorListener {
         override def syntaxError(recognizer: Recognizer[_, _], offendingSymbol: Object, line: Int, charPositionInLine: Int,
                                  msg: Predef.String, e: org.antlr.v4.runtime.RecognitionException): Unit = {
           val column = U32(charPositionInLine)
@@ -51,8 +74,8 @@ object SysMLParser_Ext {
           val offsetLength = (conversions.U32.toU64(docInfo.lineOffsets(line - 1) + column) << U64(32)) | U64(length)
           reporter.error(Some(message.PosInfo(docInfo, offsetLength)), "KerMLv2Parser", msg + reservedWordHint(recognizer, offendingSymbol, e, KerMLv2Parser.RULE_ID))
         }
-      })
-      return parser.entryRuleRootNamespace()
+      }
+      return twoStage(parser, tokens, listener)(_.entryRuleRootNamespace())
     }
 
     def parseS(uriOpt: Option[String], content: String, reporter: message.Reporter): ParserRuleContext = {
@@ -62,7 +85,7 @@ object SysMLParser_Ext {
       val tokens = new org.antlr.v4.runtime.CommonTokenStream(lexer)
       val parser = new SysMLv2Parser(tokens)
       parser.removeErrorListeners()
-      parser.addErrorListener(new BaseErrorListener {
+      val listener = new BaseErrorListener {
         override def syntaxError(recognizer: Recognizer[_, _], offendingSymbol: Object, line: Int, charPositionInLine: Int,
                                  msg: Predef.String, e: org.antlr.v4.runtime.RecognitionException): Unit = {
           val column = U32(charPositionInLine)
@@ -70,8 +93,8 @@ object SysMLParser_Ext {
           val offsetLength = (conversions.U32.toU64(docInfo.lineOffsets(line - 1) + column) << U64(32)) | U64(length)
           reporter.error(Some(message.PosInfo(docInfo, offsetLength)), "SysMLv2Parser", msg + reservedWordHint(recognizer, offendingSymbol, e, SysMLv2Parser.RULE_ID))
         }
-      })
-      return parser.entryRuleRootNamespace()
+      }
+      return twoStage(parser, tokens, listener)(_.entryRuleRootNamespace())
     }
 
     val ret: ParserRuleContext =(
