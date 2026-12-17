@@ -75,6 +75,9 @@ object SysMLParser_Ext {
           reporter.error(Some(message.PosInfo(docInfo, offsetLength)), "KerMLv2Parser", msg + reservedWordHint(recognizer, offendingSymbol, e, KerMLv2Parser.RULE_ID))
         }
       }
+      // lexer errors (such as an invalid character) are errors too, not only console output
+      lexer.removeErrorListeners()
+      lexer.addErrorListener(listener)
       return twoStage(parser, tokens, listener)(_.entryRuleRootNamespace())
     }
 
@@ -94,6 +97,9 @@ object SysMLParser_Ext {
           reporter.error(Some(message.PosInfo(docInfo, offsetLength)), "SysMLv2Parser", msg + reservedWordHint(recognizer, offendingSymbol, e, SysMLv2Parser.RULE_ID))
         }
       }
+      // lexer errors (such as an invalid character) are errors too, not only console output
+      lexer.removeErrorListeners()
+      lexer.addErrorListener(listener)
       return twoStage(parser, tokens, listener)(_.entryRuleRootNamespace())
     }
 
