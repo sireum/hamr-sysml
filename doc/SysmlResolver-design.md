@@ -1,0 +1,669 @@
+# SysML/KerML Resolver Design: Port the Pilot Implementation's Semantics
+
+**Status:** draft, 2026-12-17. Phase 0 is done, except one model fix; of the front end itself, only the
+Xpect test reader is written. Revised after one Codex review. Decided so far:
+
+- Base the resolver on the pilot implementation, and support KerML files.
+- Port the pilot's resolution code to Slang (option B), rather than calling its Java code.
+- The port is a fresh start: it need not reuse `hamr/sysml`'s AST, data structures or passes.
+- A model that the pilot rejects is invalid and gets fixed. HAMR does not add exceptions for it. The
+  fixes needed are listed under "Model fixes needed".
+- Start from pilot release **2026-10**.
+- The new front end parses and resolves everything the pilot does, not only AADL models, and the
+  pilot's tests are ported to check it.
+- The ported files are public and open source, under the pilot's license, EPL-2.0 (D9).
+- AADL models are written in SysML v2 with the AADL libraries, as today. Users can write KerML files
+  that those models use, for example to declare a data type (D10).
+
+Everything marked *proposed* is open for review.
+
+## Goal
+
+Replace HAMR's hand-written SysML v2 resolver (`hamr/sysml/stipe`) with one based on the OMG
+[SysML v2 Pilot Implementation](https://github.com/Systems-Modeling/SysML-v2-Pilot-Implementation)
+("the pilot"), so that:
+
+1. it parses, resolves and validates any KerML or SysML model the way the pilot does, including the
+   standard library as published;
+2. a model is valid for HAMR only if it is valid for the pilot;
+3. models that use the AADL libraries are translated to AIR as today, and valid models produce the same
+   AIR, except where a change is intended and listed here.
+
+Parsing, resolving and validating therefore know nothing about AADL. Only the translation to AIR (D5)
+does. A model without AADL components can be checked but has nothing to translate, which is not an
+error (today it is: "no system roots").
+
+**Principle.** Do what the pilot does, in Slang: parse and resolve the standard KerML and SysML library
+files, and let those files say what things mean. HAMR does not hard-code what the library declares,
+such as operators, base types, or what a part or port is. SysML and KerML files written by users go
+through the same code as the library.
+
+What a name means then comes from three places:
+
+| Source | Provides | Example |
+|---|---|---|
+| The library files | declarations, and definitions where they have a body | `'!='` is `not (x == y)` |
+| The pilot's rules, ported (D3) | how names resolve, and what is implied | an untyped `part` subsets `Parts::parts` |
+| The pilot's evaluator, ported as needed (D8) | operators that the library only declares | `+`, `implies` |
+
+Not in scope: a new parser (the ANTLR grammars are already generated from the pilot's, F3),
+executing models (evaluating the expressions that resolution and constants need is in scope, D8),
+the pilot's diagrams, notebooks and editor support, and changes to GUMBO or to AIR itself.
+
+## Findings
+
+### F1. How the current resolver works
+
+`FrontEnd.scala` runs these passes over the user's files plus a bundled mock library:
+
+| Pass | File | What it does |
+|---|---|---|
+| Parse, build AST | `SysMLParser_Ext`, `SysMLAstBuilder` | `SysmlAst.TopUnit` per file, in parallel |
+| Declare | `GlobalDeclarationResolver` | fills a name map and a type map, keyed by qualified name |
+| Hierarchy | `TypeHierarchy.build` | resolves definitions' parents into a poset |
+| Outline | `TypeOutliner` | types usages, copies inherited members |
+| Check | `TypeChecker` | redefinitions, connections, allocations, expressions |
+| Instantiate | `Instantiate` | builds AIR from the type hierarchy |
+
+This is the structure of Slang's type checker. It suits a language with separate name and type
+namespaces and definitions that own their members. KerML is different: types and features share one
+namespace, everything is a membership in a namespace, and inheritance, redefinition and implied
+specialization all contribute names.
+
+### F2. The current resolver gives wrong answers, not only missing ones
+
+Each probe is a file of a few lines, run with `sireum hamr sysml tipe` (jar of 2026-12-11) and with
+the pilot (release 2026-10, headless). "Accepts" means no resolution error; the current tool then
+stops with "no system roots", which is expected for these files.
+
+| Probe | Current HAMR | Pilot |
+|---|---|---|
+| A nearer declaration and an outer one have the same name | **binds to the outer one** | binds to the nearer one |
+| `A::X`, where a nested package `A` shadows an outer `A` that has `X` | **accepts** | error |
+| `Q::Z`, or `import Q::*` then `Z`, where `Z` is `private` in `Q` | **accepts** | error |
+| `alias Short for Long` | error: type not found | accepts |
+| Short name, `part def <L> Long` | error: type not found | accepts |
+| `import Q::**` | **crashes** (`halt`) | accepts |
+| `import all Q::*` | **crashes** (`halt`) | accepts |
+| Untyped usage, `part t;` | error: must be typed | accepts (implied type) |
+| A part typed by an enumeration | **crashes** (`None.get`) in the probe, though HAMR's own models do this | error |
+
+The first row is the most serious, because the tool can silently use the wrong type. The cause is
+the lookup order in `Scope.Global` (`symbol/Info.scala:106`, `:197`): it looks the name up in the
+*global* map first, and only then in the enclosing scopes and imports. The pilot's order is the
+reverse (F4). Visibility is read only when following re-exported imports (`Info.scala:139`).
+
+### F3. KerML: the parser is ready, nothing after it is
+
+- `hamr-sysml-parser` generates both `SysMLv2.g4` and `KerMLv2.g4` from the pilot's Xtext grammars
+  (tag 2026-04), and `SysMLParser_Ext.parseSK` has a KerML branch. `TestParser` runs it on every
+  `.kerml` file in the test resources, including the pilot's examples.
+- The current parser reads the whole 2026-10 standard library, all 94 files, without errors. Of the
+  pilot's 745 test and example files, 19 give parse errors: 4 are tests that expect errors, 3 are in
+  the pilot's own `failing` folder, and the other 12 come from the grammar changes since 2026-04. With
+  the parser regenerated from 2026-10 (phase 0), those 12 parse, and only the first 7 give errors.
+- `SysMLAstBuilder.build` then warns "Need to handle kerml" and returns nothing (line 31), and
+  `SysmlAst` has no nodes for KerML's own elements (`classifier`, `datatype`, `feature`, `assoc`,
+  `behavior`, `function`, and so on).
+- File discovery looks only for `.sysml`: `HAMR.scala:161,655,664`, `AnalysisService.scala:879`.
+
+Because of this, HAMR cannot load the standard library. It uses a mock instead
+(`library/mock.sysml.library`; the 12 `.sysml` files in it, 260 lines) in which the KerML packages are
+rewritten as SysML. The real library in the pilot repository has 36 `.kerml` and 58 `.sysml` files, about 28,600
+lines.
+
+### F4. What the pilot's resolver consists of
+
+| Part | Where | Lines |
+|---|---|---|
+| Name lookup | `KerMLScope`, `KerMLScopeProvider`, `KerMLGlobalScope` (Xtend) | 810 |
+| Inheritance, redefinition, caching | `TypeAdapter`, `NamespaceAdapter`, `FeatureAdapter`, `TypeUtil`, `FeatureUtil`, `NamespaceUtil` | 2,973 |
+| Implied specialization table | `ImplicitGeneralizationMap`, whose entries are commented with the constraint each implements | 599 |
+| All metaclass adapters, including the three above | `adapter/`, 124 files | 9,222 |
+| Model-level expression evaluation | `expressions/`, 47 files | 2,534 |
+| Derived properties and operations | `delegate/`, 409 files | 17,773 |
+| Validation | `KerMLValidator` (42 checks), `SysMLValidator` (74 checks) | 3,032 |
+| Metamodel | `org.omg.sysml.model`, EMF, mostly generated | 289,878 |
+
+The first three rows, about 4,400 lines, hold the core of name resolution, but they depend on more:
+
+- **derived properties:** effective names come from `Feature_namingFeature_InvocationDelegate`;
+- **steps that run after parsing:** `KerMLLinker` runs a post-processor on every element, and some of
+  them add elements, such as result parameters (`postprocessing/`, 40 files);
+- **transformations:** looking a name up in the result of an expression first transforms the
+  expression (`NamespaceUtil.getResultNamespaceFor`);
+- **the evaluator:** package filters and semantic metadata are evaluated during resolution
+  (`Package_includeAsMember`, `TypeAdapter.getBaseTypes`).
+
+**How much has to be ported.** The phase 0 inventory (2026-12-16) lists it method by method. It combines
+what can be reached in the pilot's code with what ran on the standard library, the pilot's examples and
+tests, and the HAMR models. Counting only code, without comments and imports:
+
+| To port | Methods | Lines of code |
+|---|---|---|
+| Phase 1: elements added after parsing | 66 | 631 |
+| Phase 2: resolution, with the evaluation it needs | 793 | 6,065 |
+| Phase 4: validation checks and what only they use | 214 | 1,934 |
+| **Total** | **1,073** | **8,630** |
+
+Class headers and fields are another 1,356 lines. Evaluator operators that nothing ran (457 lines) are
+ported only if a filter or property value needs them. The files in scope have 16,507 lines in all; the
+rest is unused, or is plumbing that Slang does not need. The code to port is all under EPL-2.0.
+
+Some work has no line count, because the pilot gets it from Xtext and EMF:
+
+- **building the model from parse trees,** which the three Xtext grammars describe (4,138 lines), for 175
+  metamodel classes. This is probably the largest item;
+- **lazy linking:** 34 stored references are what resolution fills in, each when it is first read, with
+  Xtext detecting cycles in addition to rule 5 below;
+- **what EMF provides:** ownership kept consistent in both directions, ordered lists without duplicates,
+  about 85 properties that return another property, and properties computed on demand.
+
+The list is not fully closed: a filter can read any metamodel property by name, so a user's model can need
+a derived property that is not on it. Reading one that is not ported must be an error.
+
+Name lookup, from `KerMLScope.resolve` and `KerMLScopeProvider.scopeFor`:
+
+1. In the current namespace: owned memberships (by name and short name), then inherited ones
+   (through conjugation, owned specializations, implied specializations and feature chaining), then
+   imports.
+2. If nothing matched, the same in the enclosing namespace, and so on out to the root namespace,
+   then the global scope. If the first segment of a qualified name matched but the rest did not, the
+   search stops: the name is shadowed.
+3. From outside a namespace only public members are visible; protected ones are also visible through
+   inheritance. `import all` ignores visibility.
+4. For the target of a redefinition, the search starts with the inherited members.
+5. An import, specialization or membership that is being resolved is skipped during its own lookup,
+   which is what stops circular lookups.
+
+These rules are an overview, not a specification. The port follows the code, which also has these
+cases:
+
+- **Where a search starts** depends on the kind of reference. A connector end's reference can start
+  outside the connector; a later segment of a feature chain is looked up only in the feature before it;
+  a feature's type skips enclosing expressions; and some expressions are searched through their
+  result (`KerMLScopeProvider.getScope`, `NamespaceUtil`).
+- **What counts as a match** depends on the kind of element expected, and on whether the reference wants
+  a membership or the element itself.
+- **All generalizations are searched,** even after a match, to prefer a feature that redefines another.
+- **The search is shadowed** once it has entered a namespace whose name matched a segment, not whenever a
+  first segment matches.
+- **Recursive imports** still see only public nested namespaces, even with `all`.
+- **Package filters** decide which members an import brings in.
+
+### F5. The pilot accepts HAMR's library, but not all HAMR models
+
+The pilot ran headless over each of the 51 directories of HAMR's SysML test models, together with
+`sysml-aadl-libraries`. It reports no errors for the AADL/HAMR library itself or for the isolette.
+To the pilot, GUMBO is only the text of a `language "GUMBO"` block, so it is not checked.
+
+| Result | Directories |
+|---|---|
+| No errors | 27 |
+| Errors, and a usage has the same name as its type | 15 |
+| Other errors | 6 |
+| AGREE models (not HAMR input) | 3 |
+
+**Same name as its type.** `part producer_p_p1: producer_p_p1;` is common in HAMR models. The type
+name is looked up from inside the owner, where the nearest `producer_p_p1` is the part itself. So
+the part is not typed by a definition, and references to its ports then fail too. HAMR accepts this
+only because it keeps types and usages in separate maps.
+
+**The other six:**
+
+- a part typed by an enumeration, `part mode: Mode;` (`GumboC`, `SystemTesting/injection`);
+- a `constraint def` nested in a part definition that refers to the part's ports (`GumboLibrary`,
+  `gumbo-verus/structs_arrays`). A definition is not part of its owner's instances, so the ports are
+  not accessible from it;
+- a port redefinition, `port :>> speed`, that leaves out the port's direction
+  (`Ros2/turtle-control-naming`, `Ros2/turtle-control-logging`).
+
+**Each cause has a fix that both the pilot and today's HAMR accept.** Each was tried on one model, and
+the AIR was compared before and after, ignoring source positions:
+
+| Cause | Fix | Tried on | AIR |
+|---|---|---|---|
+| Usage named like its type | qualify the type: `part producer_p_p1: Pkg::producer_p_p1;` | `aadl_port_types/event` | identical |
+| Part typed by an enumeration | `attribute mode: Mode;`, as the isolette already does | `GumboC` | **field order changes** |
+| `constraint def` using the part's ports | `constraint` instead of `constraint def` | `gumbo-verus/structs_arrays` | identical |
+| Port redefinition without a direction | `out port :>> speed` | `Ros2/turtle-control-logging` | identical |
+
+The field order changes because `Instantiate` collects a data type's `part` members first and its
+`attribute` members second, rather than in the order they are declared. In `GumboC::Rec_i`, `mode` moves
+from between `vals` and `t` to the end.
+
+### F6. Performance is not a concern in the pilot
+
+On the development Mac the pilot takes 1.5-1.8 s to load the whole standard library and 1.5 s to
+link and fully validate the isolette with the AADL library (29 files), in about 150 MB of heap. For
+comparison, `sireum hamr sysml tipe` takes 7.7 s of wall time on the isolette, but that also
+includes JVM startup, instantiation and resolving the AIR.
+
+### F7. Licensing
+
+- The pilot changed license between tags 2026-03 (LGPL-3.0) and 2026-04 (**EPL-2.0**).
+- `hamr/sysml` is under Sireum's BSD-2 license.
+- EPL-2.0 covers "Modified Works". A Slang translation of the pilot's Java and Xtend is probably
+  one, so the ported files stay under EPL-2.0 (D9). Nothing here is legal advice.
+- `hamr-sysml-parser`'s README and published license said LGPL-3.0 until its 2026-10 release; they now
+  say EPL-2.0.
+- Sireum already ships code derived from the pilot: the generated SysML and KerML parsers. Bundling
+  the standard library (D4) would add more of the pilot's files, whichever option is chosen.
+
+How the two licenses differ for code that we distribute:
+
+| | BSD-2 | EPL-2.0 |
+|---|---|---|
+| Source of the code and of changes to it | need not be provided | must be available under EPL-2.0 (section 3) |
+| Other code in the same program | unaffected | unaffected if it is not a modified work of the EPL code |
+| Binary distribution | keep the copyright notice and disclaimer | allowed under another license, if that license carries EPL's disclaimers and leaves the source rights intact, and recipients are told where the source is |
+| Patents | not mentioned | contributors grant a license; it ends for anyone who sues claiming the program infringes their patent |
+| Commercial distributors | nothing extra | must defend and indemnify other contributors against claims caused by their own product (section 4) |
+| Combining with GPL code | allowed | not allowed, unless the authors add the optional "secondary license" notice |
+
+## Options
+
+| | A. Use the pilot as a library | B. Port its resolution core to Slang | C. Rewrite from the spec, pilot as test oracle | D. Keep improving the current resolver |
+|---|---|---|---|---|
+| Matches the pilot | exactly | closely, checked by tests | as well as the tests show | case by case |
+| KerML | yes | yes | yes | needs a new model anyway |
+| Written in Slang | no (Java, Xtext, EMF, Guice) | yes | yes | yes |
+| Native image | uncertain: EMF and Guice rely on reflection | as today | as today | as today |
+| Size shipped | the headless kernel jar is 133 MB, though it includes unneeded parts | small | small | small |
+| GUMBO | a second parser and tree, with GUMBO and positions matched up afterwards | one tree | one tree | one tree |
+| License | EPL-2.0 dependency | probably EPL-2.0 files | BSD-2, if written without copying | BSD-2 |
+| Following new releases | bump the version | re-port changes in the files on the phase 0 list | re-read the spec | none |
+
+**Decided: B**, with the pilot itself as the test oracle. It gives the behavior we want in the language
+the rest of the front end uses. Phase 0 put it at about 8,600 lines of code (F4).
+
+A is still useful as a development tool: it is how F2 and F5 were measured.
+
+A was considered again on 2026-12-17, after the inventory (F4), and B was kept. A possible later
+experiment: run the pilot in a native image, and compare its speed with the port's.
+
+## Design (proposed)
+
+### D0. A new front end, with AIR as the boundary
+
+The new front end goes from source files to AIR and shares no data structures with the current one.
+What stays fixed is what the rest of HAMR sees:
+
+| Kept | Why |
+|---|---|
+| The ANTLR parsers (`hamr-sysml-parser`) | already generated from the pilot's grammars, for both languages (F3) |
+| AIR (`ir.Aadl`), including the GUMBO AST inside it | the input to `ModelUtil.resolve`, codegen and Logika |
+| `FrontEnd`'s role for its callers (CLI, language server): files in, resolved models and messages out | they need the models and messages, not how they were computed |
+
+Everything between is new: the element model (D1), the resolver (D2, D3) and the translation to AIR
+(D5). `SysmlAst`, `SysMLAstBuilder`, `stipe` and `Instantiate` are not used by it, and are deleted at the
+end (phase 5), along with `SysmlAst`'s generated JSON, MsgPack and transformer code in `hamr/air`.
+
+The new front end gets its own module, `hamr/sysml/kerml` (`hamr-sysml-kerml`). That keeps the two from
+getting mixed together, and keeps the EPL-2.0 files separate from BSD-2 ones (D9).
+
+### D1. One element model for KerML and SysML
+
+Add a model of KerML's abstract syntax, built directly from the parse trees of both file types. SysML
+is defined on top of KerML, so a SysML `part def` is an element whose kind specializes a KerML kind.
+
+- **Compact, not generated.** One `Element` type with a kind, declared name and short name, owner,
+  owned relationships and position. A table says which kinds specialize which, for the checks the
+  pilot does with `isInstance`. The EMF classes are not ported.
+- **Relationships are explicit:** membership (with visibility), import, specialization, subsetting,
+  redefinition, feature typing, conjugation, feature chaining.
+- **Ids instead of object references.** The model is a cyclic graph, and Slang's immutable types
+  cannot be cyclic. Elements refer to each other by id: a file index plus an index within the file.
+- **The per-file model is immutable,** so parsing and building it stay parallel and cacheable per
+  file, as today. A file index is only meaningful within one set of loaded files, so a cached file is
+  renumbered when it is used in another.
+
+### D2. Resolution results and implied elements live beside the model
+
+The source models are never changed. Two things are kept next to them, in a mutable `@record` that is
+the resolver:
+
+- **Resolution results:** a table from reference to element. A reference is identified by the place
+  it occurs and its role, and records what kind of element it expects.
+- **Implied elements:** elements and relationships that no source file contains, which the pilot adds
+  after parsing or while resolving: result parameters, implied specializations, binding connectors.
+  Each has a stable id of its own, an owner, the rule that created it, and the source element it
+  comes from, which is used when an error has to point somewhere.
+
+As in the pilot, resolution is on demand, because finding a name can require resolving an import or a
+specialization first. The "being resolved" set (F4, rule 5) is ported exactly.
+
+**When a result is final.** While some reference is being resolved, part of the model is skipped, so
+*any* result found then can be wrong. A name may be missing, or the match may be one that a skipped
+specialization would have overridden. The same holds for cached lists such as inherited members. So:
+
+- a result is final only if nothing was skipped while computing it. Otherwise it is used for the
+  lookup in progress and computed again later;
+- the order of work follows the pilot: transform the elements, clear what was provisional, then resolve
+  every reference (`KerMLResourceValidator`);
+- tests resolve the same files in different orders and must get the same results.
+
+**Cost.** Assigning or returning a stored `@record` copies it, so the resolver is passed as a
+parameter and never returned or stored a second time. Its tables hold immutable values, which are
+shared, not copied. The pilot's speed (F6) says nothing about a Slang version, so phase 2 measures it.
+Speed matters more than memory (D11).
+
+### D3. Port in the pilot's structure
+
+Keep the pilot's method names and structure where Slang allows, and note the pilot file, method and
+tag each piece came from. Review and later updates then amount to comparing two files. The table covers
+the core; the phase 0 list completes it.
+
+| New part | Ported from |
+|---|---|
+| Lookup | `KerMLScope`, `KerMLScopeProvider`, `KerMLGlobalScope` |
+| Inherited members, redefinition | `TypeAdapter`, `NamespaceAdapter`, `TypeUtil`, `NamespaceUtil` |
+| Effective names, feature chains | `FeatureUtil`, `FeatureAdapter` |
+| Implied specializations | `ImplicitGeneralizationMap`, and the metaclass adapters |
+| Elements added after parsing | `postprocessing/` |
+| Derived properties | `delegate/`, those that resolution and validation use |
+| Evaluation | `expressions/` (D8) |
+| Diagnostics | the checks of the two validators |
+
+### D4. The real standard library
+
+Bundle the published library files and drop the mock. The library is resolved once, before the
+user's files, and its resolved form is built into Sireum, as Slang's runtime library is: the native
+image is built with it already checked, and on the JVM it is resolved once per process (D11).
+
+`sysml-aadl-libraries` stays a source path supplied with the model, as now.
+
+### D5. Translate to AIR from the element model
+
+Write a new translation from resolved elements to AIR. Port the *rules* in `Instantiate` and
+`InstantiateUtil` (about 1,450 lines), not their structure: which definitions are AADL component
+categories, how ports, connections, bindings, properties and data types are mapped, and which models
+are rejected with which message. The existing front-end tests and expected AIR pin these rules down.
+
+`ConnectionInstantiator` and `ModelUtil.resolve` still run after the translation. Other things that
+have to stay as they are: source positions (the CLI uses them to select a system by line), the
+default queue size of 1, and the qualified names of types used only in GUMBO, which cause those types
+to be instantiated.
+
+Two things the current code does by accident of its structure need a decision when they come up:
+
+- a data type's `part` fields are listed before its `attribute` fields (F5). Keep this at first, so
+  that AIR stays identical;
+- some errors are `halt`s (D7).
+
+Until phase 5 both front ends exist, and an option selects the new one, so that their AIR can be
+compared on every model.
+
+### D6. Models that the pilot rejects are fixed (decided)
+
+HAMR resolves and validates as the pilot does, with no HAMR-specific exceptions. The 21 HAMR model
+directories of F5 that the pilot rejects are fixed, using the forms in F5.
+
+- **Fix them now, before the resolver changes.** Today's HAMR accepts the fixed forms, so this does not
+  have to wait, and phase 3 can then require identical AIR.
+- **Where they are:** 15 directories are in `loonwerks/INSPECTA-models`; 6 are in `hamr-codegen-test`
+  (`GumboC`, `GumboLibrary`, `SharedMemorySafety`, `SystemTesting/injection` and the two `Ros2` ones).
+  HAMR models in other repositories have not been checked.
+- **Expected results:** the enumeration fix changes field order, and with it the generated code for
+  those types, so those expected results need approval before they are updated.
+- **Keep them valid:** run the pilot on the models in CI.
+- **Users' models** can have the same problems. For the causes in F5, the error says how to fix the
+  model, not only that a name was not resolved.
+
+Two of today's mistakes also change what is accepted or what a name means. Compare the old and new
+resolvers on all models to find any that depend on them:
+
+- references to private members become errors;
+- a name binds to the nearest declaration, where today it can bind to an outer one.
+
+### D7. Error handling
+
+No `halt` on user input. Every unsupported construct is an error with a position, and resolution
+continues after an error. The position problems listed in `hamr/codegen/doc/TODO.md` ("hamr/sysml:
+lost lexer errors...") should be fixed first or at the same time, since the new model takes its
+positions from the same code.
+
+### D8. Expressions and GUMBO
+
+KerML expressions are elements of the model like everything else, with names to resolve (`size(x)`,
+`x#(i)`, `->exists {...}`, units). They do not use Slang's `AST.Exp`. This replaces the earlier
+`SysmlAst.Exp` design, which was never implemented.
+
+GUMBO is different: its clauses go into AIR as the GUMBO AST, which uses Slang expressions, and
+`GclResolver` resolves them there. So the new builder still translates the contents of
+`language "GUMBO"` blocks to that AST. The names in it that refer to the SysML model, such as the
+types of state variables and method parameters, are resolved with the new resolver. One goal from the
+earlier design still applies: users should not have to write `GUMBO__Library::` by hand.
+
+**Operators are library functions.** The standard library's Kernel Function Library (17 files, 1,217
+lines) declares every KerML operator as a function, and the pilot resolves `a + b` to
+`DataFunctions::'+'`, `p implies q` to `ControlFunctions::'implies'`, and so on
+(`ExpressionUtil.getOperatorQualifiedNames`). The current HAMR front end ignores these declarations and
+maps operators straight to Slang's. The new resolver follows the pilot, which has these consequences:
+
+- **The declarations say which operands are evaluated only when needed.** The second operand of `and`,
+  `or` and `implies` is declared as an expression (`in expr secondValue`), so these short-circuit. `&`
+  and `|` take plain values, so they do not. KerML has no implication that always evaluates both
+  sides. The translation to GUMBO's AST must keep this distinction.
+- **They are mostly signatures, not definitions.** A few functions have a body, such as `!=` as
+  `not (x == y)`. `+`, `implies` and `forAll` do not: their meaning is given by the specification and by
+  the pilot's evaluator (`expressions/`, 2,534 lines), where it implements them. It does not implement
+  all: `forAll` and `exists` are not in it. Two uses are separate: resolution itself needs evaluation
+  for package filters and semantic metadata (phase 2), and the translation to AIR needs it for property
+  values (phase 3). Contracts are not evaluated; they are translated.
+- **They do not give us type checking.** The pilot reports nothing for `p implies a` or `p + a`, with
+  `p` a Boolean and `a` an Integer. HAMR keeps checking GUMBO expressions with Slang's type checker.
+- **HAMR's base types do not match their parameter types.** `Base_Types::Integer_32` is a `part def`,
+  not a `DataValue`, so operators on it get the pilot's warning "Bound features should have conforming
+  types". HAMR has to accept them without that warning.
+- **HAMR's extra operators need a declaration and a meaning.** Names like `'->:'` (implication that
+  evaluates both sides) are built into `SysMLAstBuilder` today, and the pilot cannot resolve them. With a
+  KerML library that declares `function '->:'`, it resolves `'->:'(p, q)` without errors. That covers
+  only the name: `GclResolver` does not take functions from KerML. So the translation of GUMBO has an
+  explicit table from a resolved library function, standard or HAMR's, to the Slang operator it
+  becomes, including whether it short-circuits.
+
+### D9. Licensing of the ported files
+
+The ported files are published under EPL-2.0. Being public is not enough by itself: they cannot be
+relabeled as BSD-2.
+
+- **In the repository:** the ported files are in their own module, with a copy of the EPL-2.0 text. Each
+  file keeps the copyright and contributor notices of the pilot files it came from, and says that it
+  was translated to Slang and changed, and from which release.
+- **In releases:** `sireum.jar` contains the compiled code, so releases need a notice that says which
+  part is under EPL-2.0 and where its source is.
+- **Everything else** stays under BSD-2, including new code that contains nothing from the pilot. A
+  ported file is EPL-2.0 as a whole, so keep original HAMR code (such as the translation to AIR) in
+  files of its own.
+- **The pilot's library and test files** that we bundle (D4 and Testing, 1) come from the same
+  repository, so they keep its notices too.
+- **Old headers:** 11 source files in the 2026-10 release, 10 post-processors and a test, still carry an
+  LGPL-3.0 notice, although the repository's license is EPL-2.0. This does not affect the port: the
+  inventory (F4) found nothing in them to port. The post-processors contain only a constructor and a
+  typed accessor.
+- **`hamr-sysml-parser`:** done; its README and published license now say EPL-2.0.
+
+### D10. KerML files written by users
+
+Components, ports, connections and bindings are modeled in SysML v2 with the AADL libraries. A KerML
+file can declare things such a model refers to. HAMR resolves every KerML declaration, but translates
+to AIR only those that the AADL model uses.
+
+The main case is data types. Today a HAMR data type is an enumeration or a `part def` that
+specializes `AADL::Data` (`Instantiate.isDatatypeH`), and a port's payload is declared as
+`inout part type : Data`. These KerML forms were tried on the pilot, as the payload of a `DataPort` and
+as a field of a SysML data type:
+
+| KerML declaration | Pilot |
+|---|---|
+| `datatype Reading { feature raw : Base_Types::Integer_32; }` | accepts, as a payload and as an `attribute` field |
+| the same with `ScalarValues::Integer` | accepts |
+| `struct Reading specializes AADL::Data { composite feature raw : Base_Types::Integer_32[1]; }` | accepts, as a payload and as a `part` field, but not as an `attribute` field |
+| `datatype Reading specializes AADL::Data` | error: a data type cannot specialize a class |
+
+So a KerML `datatype` can never be an `AADL::Data`, and HAMR needs a rule for it (Q8). Proposed:
+
+- A `struct` that specializes `AADL::Data` is treated like the equivalent `part def`.
+- A `datatype` used as a payload or field becomes a struct data component. This is HAMR's own rule; the
+  data type does not become an `AADL::Data`.
+- Its fields are the features that the user's data types declare: inherited ones first, then its own,
+  in declaration order, with a redefined feature replaced in place. Features that come from the
+  standard library, such as `self`, are not fields.
+- A field must have exactly one value and exactly one type. Arrays, optional values, derived features,
+  several types on one feature, and recursive data types are errors at first.
+- Each field must have a type HAMR can generate code for: a `Base_Types` type, an enumeration, or
+  another data type that follows these rules.
+- `ScalarValues` types such as `Integer` and `Real`, and data types that specialize them, have no size,
+  so they are errors that suggest the `Base_Types` alternatives.
+
+### D11. Speed comes first, memory second
+
+The front end must be fast, more than it must be small. Every design choice is judged by its speed, and
+memory is spent where it buys speed:
+
+- **Parallel work** wherever files or elements are independent: parsing and building per file (D1),
+  resolving and validating independent parts of the model, with `@par` and fork-join blocks.
+- **Incremental work:** cache per-file results and resolution results, and after a change redo only
+  the files that changed and what depends on them. This needs the dependencies between files and
+  between resolution results to be recorded as they are computed.
+- **A prebuilt standard library** (D4), so that no run resolves or validates it again.
+- **Measure:** phase 2 and later phases record time and memory for the standard library, the pilot's
+  examples and the HAMR models, and compare them with the pilot (F6).
+
+## Testing
+
+1. **The pilot's own tests, ported.** 432 Xpect files (304 KerML, 128 SysML) with expectations written in
+   comments: 492 `errors`, 279 `noErrors`, 236 `scope`, 194 `linkedName` and 75 `warnings`. None of them
+   are AADL models. This needs a reader for the format that also sets up what each test asks for: the
+   other files it loads and its restricted global scope. `linkedName` says what a reference resolves
+   to; `scope` lists the names visible at a point, so it tests listing a scope, not resolving a name.
+   The error tests check messages, so the port keeps the pilot's wording. Every file also checks that
+   no issue is reported outside the lines its `errors`, `warnings` and `noErrors` statements cover.
+
+   The reader is `Xpect` in the new module, `hamr/sysml/kerml` (phase 0). It follows Xpect 0.3: how a
+   statement's target and next line are found, how expectations are split and compared. It was checked
+   against the pilot: run on its own tests as Xpect sets them up, the pilot's results match every
+   expectation the reader found, in all files the pilot runs (`queryx/failing` is not run by the pilot,
+   and fails).
+2. **Comparison with the pilot.** Run both over the standard library, the pilot's 313 example files and
+   every HAMR model, and compare what each reference resolves to. The pilot runner lists every reference
+   with its target. References are matched by file, position and role, and targets by file and position.
+   The pilot's own ids are random and cannot be used. In the 34,266 references listed so far, none has
+   an implied element as its target. The runner does not list the specializations that the pilot adds,
+   so a wrong one shows up only if it changes what a name resolves to; phase 2 may need a second
+   listing for them. Run this on demand, not as part of the build.
+3. **Unchanged AIR.** For every model with expected AIR, the new front end must produce identical
+   AIR, including positions and order, as the existing tests already check. A second comparison without
+   positions helps find the cause of a difference. Differences are reviewed one at a time; expected
+   results are not regenerated.
+4. **The F2 probes** as unit tests.
+
+## Phases
+
+| Phase | Content | Done when |
+|---|---|---|
+| 0 | *Done:* list the pilot code the port needs (F4), with its license headers; extend the pilot runner to list references and targets; regenerate `hamr-sysml-parser` from pilot 2026-10 (released as `4.20261216.d903d4d`); write the Xpect reader; fix the models (D6), except `GumboC` | the size of the port is known and accepted; the current front end passes its tests on the new parser; all the pilot's test and example files parse as they should; the pilot reports no errors on any HAMR model, and CI checks it |
+| 1 | Element model; builders for KerML and SysML, including the elements added after parsing | the standard library, the pilot's examples and all HAMR models build; their owners, memberships and flags match the pilot's |
+| 2 | Lookup, inheritance, effective names, implied elements, and the evaluation that resolution needs | every reference in the standard library, the examples and the HAMR models resolves to the same element as in the pilot, in any order; `scope` and `linkedName` tests pass; speed and memory are measured and acceptable |
+| 3 | GUMBO blocks; property values; translation to AIR, except KerML data types; the new front end behind an option | identical AIR for all HAMR models, and the existing front-end tests pass with it |
+| 4 | Validation checks; `.kerml` in the CLI and language server; KerML data types (D10) | `errors`, `noErrors` and `warnings` tests pass, with any exceptions listed here; the pilot and HAMR agree on which examples and models are valid; a SysML model that uses a KerML data type goes through codegen |
+| 5 | Make it the default; delete the old front end, `SysmlAst` and the mock library | CI passes on all platforms |
+
+Tests written against the old AST are replaced as it is deleted.
+
+Phase 2 carries most of the risk, and it can be judged by itself before anything else in HAMR
+changes.
+
+## Risks
+
+- **The port is larger than it first looked:** about 8,600 lines of code, plus work that has no line
+  count, above all building the model from parse trees (F4). Phase 0 ends with a decision on whether to
+  go on, based on that list.
+- **Subtle differences from the pilot.** Lookup, inheritance and implied specialization depend on
+  each other, and the order of resolution can matter. Comparing against the pilot (Testing, 2) is
+  the main defense.
+- **A moving target.** The pilot is released every month or two. Stay on 2026-10 until the port is done,
+  then update deliberately, together with `hamr-sysml-parser`.
+- **The parser update** turned out to be small. `SysMLAstBuilder` compiles unchanged against the parser
+  regenerated from 2026-10, and all 399 front-end tests pass.
+- **More implied structure than HAMR needs.** The real library gives every part many inherited
+  features from `Parts`, `Items` and `Objects`. The translation must not pass these on to AIR.
+- **Losing rules that only the old code records.** `Instantiate` has special cases that may not all be
+  covered by tests. Read it through while writing the new translation, and add a test for each rule
+  that has none.
+- **Users' models stop working.** Models outside our repositories can contain the F5 idioms. Announce
+  the change, and give errors that say how to fix the model (D6).
+- **Existing models can change meaning**, where a name binds to a different declaration (D6).
+
+## Open questions
+
+- **Q1.** Resolved: the ported files are public, under EPL-2.0 (D9).
+- **Q2.** Resolved: port to Slang (option B).
+- **Q3.** Resolved: no exceptions; invalid models are fixed (D6).
+- **Q4.** Resolved: 2026-10.
+- **Q5.** Resolved: the new model has its own expressions (D8).
+- **Q6.** Resolved: AADL models stay in SysML v2; KerML files declare things they use (D10).
+- **Q7.** Resolved: the new model replaces `SysmlAst` (D0).
+- **Q8.** Are the rules in D10 right for KerML data types? In particular, should `ScalarValues` types be
+  errors, or map to default sizes? And besides data types, should users be able to declare their own
+  functions in KerML and call them from GUMBO?
+
+## Model fixes needed
+
+Not done yet. These are all the changes the HAMR test models need for the pilot to report no errors:
+57 lines in 21 files. Applied to scratch copies, they left no errors in any of the 21 models.
+Line numbers are as of 2026-12-16.
+
+| Fix | Change | Note |
+|---|---|---|
+| A | qualify the type with its package: `part x: Pkg::x;` | |
+| B | `attribute mode: Mode;` instead of `part mode: Mode;` | can move the field to the end of its struct, so expected results change and need approval |
+| C | `constraint` instead of `constraint def` | |
+| D | `out port :>> speed` instead of `port :>> speed` | |
+
+**`loonwerks/INSPECTA-models`**, under `micro-examples/microkit/`:
+
+| Model | File | Lines (fix) |
+|---|---|---|
+| `aadl_port_types/data/array/sysml` | `data_1_prod_2_cons_array.sysml` | 80, 81, 82 (A) |
+| `aadl_port_types/data/base_type/sysml` | `data_1_prod_2_cons_base_type.sysml` | 66, 67, 68 (A) |
+| `aadl_port_types/data/struct/sysml` | `data_1_prod_2_cons_struct.sysml` | 80, 81, 82 (A) |
+| `aadl_port_types/event/sysml` | `event_2_prod_2_cons.sysml` | 93, 94, 95, 96 (A) |
+| `aadl_port_types/event/sysml_rust` | `event_2_prod_2_cons.sysml` | 105, 106, 107, 108 (A) |
+| `aadl_port_types/event_data/array/sysml` | `event_data_2_prod_2_cons_array.sysml` | 107, 108, 109, 110 (A) |
+| `aadl_port_types/event_data/base_type/sysml` | `event_data_2_prod_2_cons_base_type.sysml` | 93, 94, 95, 96 (A) |
+| `aadl_port_types/event_data/struct/sysml` | `event_data_2_prod_2_cons_struct.sysml` | 107, 108, 109, 110 (A) |
+| `gumbo-verus/pure_event_port/sysml` | `pure_event_port.sysml` | 121, 122 (A) |
+| `gumbo-verus/structs_arrays/sysml` | `Gumbo_Structs_Arrays.sysml` | 199 (C) |
+| `port_queues/event_data_array/sysml` | `event_data_array_port_queues.sysml` | 111, 112, 113, 114 (A) |
+| `port_queues/event_data_base_types/sysml` | `event_data_base_types_port_queues.sysml` | 93, 94, 95, 96 (A) |
+| `port_queues/event_data_struct/sysml` | `event_data_struct_port_queues.sysml` | 111, 112, 113, 114 (A) |
+| `vest/sysml` | `vest_1prod_1cons.sysml` | 78, 79 (A) |
+| `vms/data/receiver/sysml` | `vmR_data.sysml` | 59, 61, 62 (A) |
+
+**`sireum/hamr-codegen-test`**, under `resources/models/`:
+
+| Model | File | Lines (fix) |
+|---|---|---|
+| `GumboC/sysml` | `GumboC.sysml` | 18 (B) |
+| `GumboLibrary/sysml` | `Gumbo_Structs_Arrays.sysml` | 197 (C) |
+| `Ros2/turtle-control-logging` | `TurtleControl_Logging.sysml` | 78 (D) |
+| `Ros2/turtle-control-naming` | `TurtleControl_Naming.sysml` | 91 (D) |
+| `SharedMemorySafety/sysml` | `SharedMemorySafety.sysml` | 111, 112 (A); 16 (B) |
+| `SystemTesting/injection/sysml` | `SystemTestingInjection.sysml` | 29 (B) |
+
+Today's HAMR was run on one model for each kind of fix (F5), not on all 21. Not checked: models in
+other repositories, and the three AGREE directories, which are not HAMR input.
+
+## How the measurements were made
+
+- **Pilot:** `jupyter-sysml-kernel-0.64.0.zip` from release 2026-10, driven through
+  `SysMLInteractive.createInstance()`, `loadLibrary`, `getResource` and Xtext's
+  `IResourceValidator` with `CheckMode.ALL`.
+- **Source line counts:** pilot tag 2026-10, including comments and license headers.
+- **Models:** every directory with `.sysml` files under
+  `hamr/codegen/jvm/src/test/resources/models`, except copies of the AADL library. Each was checked
+  separately, together with `sysml-aadl-libraries` at `6e26f80`. The "same name" row comes from a
+  text search for `part|port|attribute X : X` in the directories with errors, so those directories
+  may have other problems too.

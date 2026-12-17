@@ -72,6 +72,25 @@ val sysmlFrontend = moduleJvmPub(
     devs = ISZ(jasonBelt)
   )
 )
-val project = Project.empty + sysmlParserSharedJvm._1 + sysmlParserSharedJvm._2 + sysmlStipeShared + sysmlFrontend
+// The new KerML/SysML front end, ported from the SysML v2 pilot implementation (doc/SysmlResolver-design.md)
+val kerml = "kerml"
+
+val sysmlKermlSharedJvm = moduleSharedJvmPub(
+  baseId = s"$hamr-$sysml-$kerml",
+  baseDir = homeDir / kerml,
+  sharedDeps = sharedId(library),
+  sharedIvyDeps = ISZ(),
+  jvmDeps = ISZ(library),
+  jvmIvyDeps = ISZ(),
+  pubOpt = pub(
+    desc = "Sireum HAMR KerML/SysML Front End",
+    url = "github.com/sireum/hamr-sysml",
+    licenses = bsd2,
+    devs = ISZ(jasonBelt)
+  )
+)
+
+val project = Project.empty + sysmlParserSharedJvm._1 + sysmlParserSharedJvm._2 + sysmlStipeShared + sysmlFrontend +
+  sysmlKermlSharedJvm._1 + sysmlKermlSharedJvm._2
 
 projectCli(Os.cliArgs, project)
