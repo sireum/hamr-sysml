@@ -289,6 +289,36 @@ object TreeBuilder {
     }
   }
 
+  /** A reference's spelling as Xtext's NodeModelUtils.getTokenText gives it: the tokens' text, with one space
+    * where something hidden (whitespace, a comment) separates two tokens. Hidden tokens are not in the tree,
+    * so a gap between tokens' positions is what separates them. */
+  @pure def tokenText(t: ParseTree): String = {
+    val leaves = visibleLeaves(t)
+    var r = ISZ[String]()
+    var end: Z = -1
+    for (l <- leaves) {
+      val (off, len) = offsetLength(l)
+      if (r.nonEmpty && off > end) {
+        r = r :+ " "
+      }
+      r = r :+ l.text
+      end = off + len
+    }
+    return st"${(r, "")}".render
+  }
+
+  @pure def visibleLeaves(t: ParseTree): ISZ[ParseTree.Leaf] = {
+    t match {
+      case t: ParseTree.Leaf => return if (t.isHidden) ISZ() else ISZ(t)
+      case t: ParseTree.Node =>
+        var r = ISZ[ParseTree.Leaf]()
+        for (c <- t.children) {
+          r = r ++ visibleLeaves(c)
+        }
+        return r
+    }
+  }
+
   /** A tree's span (offset, length): from its first to its last leaf that has a position, as
     * ParseTree.Node.posOpt has it, without that method's memoization (which locks), or (-1, -1). */
   @pure def offsetLength(t: ParseTree): (Z, Z) = {
@@ -474,8 +504,10 @@ object Dfa {
 
 /** Builds one file's elements from its parse tree into b. */
 @record class TreeBuilder(val lang: Language, val table: ClassTable, val hooks: Hooks, val b: ElementFileBuilder,
-                          val reporter: Reporter, var leafSymbols: MSZ[Z], var nodeSymbols: MSZ[Z],
-                          var nodeRules: MSZ[Z]) {
+                          val reporter: Reporter, val source: ISZ[C], var leafSymbols: MSZ[Z],
+                          var nodeSymbols: MSZ[Z], var nodeRules: MSZ[Z]) {
+
+  // source: the file's text as code points (parse tree offsets count code points)
 
   // leafSymbols(t) and nodeSymbols(t): 1 + the symbol id of leaves or nodes of ANTLR type t (0: not known yet);
   // nodeRules(t): 2 + the rule index of nodes of type t (1: not a rule of the language, 0: not known yet)
@@ -539,6 +571,9 @@ object Dfa {
     * with a single node child, such as the temporal expression levels) replaced by what they pass on. */
   def children(n: ParseTree.Node): ISZ[ParseTree] = {
     var r = ISZ[ParseTree]()
+    if (n.ruleName == "ruleTextualRepresentation") {
+      return gumboAsComment(n)
+    }
     for (c <- n.children) {
       c match {
         case c: ParseTree.Leaf =>
@@ -554,6 +589,39 @@ object Dfa {
               s32"-1")), "ruleEqualityExpressionReference", s32"-1")
           } else {
             r = r :+ p
+          }
+      }
+    }
+    return r
+  }
+
+  /** A TextualRepresentation's children, with a GUMBO block (HAMR's grammar reads language "GUMBO" /*{ ... }*/
+    * as GUMBO) as the pilot reads it: the language, a string, and the body, a comment whose text is the source
+    * from /*{ to }*/. The GUMBO itself is translated to AIR later (doc/SysmlResolver-design.md, D8). */
+  def gumboAsComment(n: ParseTree.Node): ISZ[ParseTree] = {
+    var r = ISZ[ParseTree]()
+    var startOpt: Option[Position] = None()
+    for (c <- n.children) {
+      c match {
+        case c: ParseTree.Leaf if c.ruleName == "'\"GUMBO\"'" =>
+          r = r :+ ParseTree.Leaf(c.text, "RULE_STRING_VALUE", s32"-1", F, c.posOpt)
+        case c: ParseTree.Leaf if c.ruleName == "'/*{'" => startOpt = c.posOpt
+        case c: ParseTree.Leaf if c.ruleName == "'}*/'" =>
+          (startOpt, c.posOpt) match {
+            case (Some(start), Some(end)) =>
+              val p = start.to(end)
+              val text = conversions.String.fromCis(ops.ISZOps(source).slice(p.offset, p.offset + p.length))
+              r = r :+ ParseTree.Leaf(text, "RULE_REGULAR_COMMENT", s32"-1", F, Some(p))
+            case _ =>
+          }
+          startOpt = None()
+        case c: ParseTree.Leaf =>
+          if (startOpt.isEmpty && !c.isHidden) {
+            r = r :+ c
+          }
+        case c: ParseTree.Node =>
+          if (startOpt.isEmpty) {
+            r = r :+ passThrough(c)
           }
       }
     }
@@ -672,7 +740,7 @@ object Dfa {
           current = create(r.returnClass, n)
         }
         val (off, len) = TreeBuilder.offsetLength(child)
-        val spelling = TreeBuilder.text(child)
+        val spelling = TreeBuilder.tokenText(child)
         table.featureId(b.classOf(current), reading.feature) match {
           case Some(f) => b.addRef(current, f, Ref.Name(spelling, Names.segments(spelling)), off, len)
           case _ => error(child, s"${table.classes(b.classOf(current)).name} has no feature ${reading.feature}")
@@ -747,14 +815,16 @@ object Dfa {
     }
   }
 
+  /** Sets a value; the hooks come first, since the pilot implements some assignments of stored features in
+    * code too. */
   def setValue(e: Z, feature: String, v: Value, child: ParseTree): Unit = {
     val (off, len) = TreeBuilder.offsetLength(child)
+    if (hooks.setValue(b, e, feature, v, off, len)) {
+      return
+    }
     table.featureId(b.classOf(e), feature) match {
       case Some(f) => b.addValue(e, f, v, off, len)
-      case _ =>
-        if (!hooks.setValue(b, e, feature, v, off, len)) {
-          error(child, s"${table.classes(b.classOf(e)).name} has no feature $feature")
-        }
+      case _ => error(child, s"${table.classes(b.classOf(e)).name} has no feature $feature")
     }
   }
 

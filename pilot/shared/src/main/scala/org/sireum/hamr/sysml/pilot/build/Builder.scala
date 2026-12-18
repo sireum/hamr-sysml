@@ -26,10 +26,11 @@ object Builder {
   /** SysML: its grammar with KerMLExpressions. */
   val sysml: Language = Language.create(ISZ(grammar(Grammars.sysml), grammar(Grammars.kermlExpressions)))
 
-  def build(uri: String, tree: ParseTree, isSysML: B, reporter: Reporter): ElementFile = {
+  /** The elements of a file (its URI, its content, and its parse tree). */
+  def build(uri: String, content: String, tree: ParseTree, isSysML: B, reporter: Reporter): ElementFile = {
     // a record stored in another is a copy, so the elements are in tb.b
     val tb = TreeBuilder(if (isSysML) sysml else kerml, Metamodel.table, PilotHooks(), ElementFileBuilder.create(uri), reporter,
-      MSZ(), MSZ(), MSZ())
+      conversions.String.toCis(content), MSZ(), MSZ(), MSZ())
     tb.buildRoot(tree)
     return tb.b.freeze()
   }

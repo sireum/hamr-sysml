@@ -17,7 +17,7 @@ class BuilderTest extends TestSuite {
 
   def build(src: Predef.String, isSysML: Boolean = true): ElementFile = {
     val r = message.Reporter.create
-    val f = Builder.build("test", Parser.parse(None(), String(src), B(isSysML), r).get, B(isSysML), r)
+    val f = Builder.build("test", String(src), Parser.parse(None(), String(src), B(isSysML), r).get, B(isSysML), r)
     assert(!r.hasIssue, r.messages.elements.map(_.text.value).mkString("; "))
     f
   }
@@ -31,7 +31,7 @@ class BuilderTest extends TestSuite {
     for (file <- files.elements) {
       val r = message.Reporter.create
       val tree = Parser.parse(Some(file.toUri), file.read, file.ext == String("sysml"), r).get
-      n = n + Builder.build(file.toUri, tree, file.ext == String("sysml"), r).size
+      n = n + Builder.build(file.toUri, file.read, tree, file.ext == String("sysml"), r).size
       assert(!r.hasIssue, s"$file: ${r.messages.elements.map(_.text.value).mkString("; ")}")
     }
     assert(n == Z(93338)) // as many as the pilot's parser makes
@@ -48,16 +48,38 @@ class BuilderTest extends TestSuite {
       def time(f: => Unit): Double = { val t = System.nanoTime(); f; (System.nanoTime() - t) / 1e6 }
       def median(f: => Unit): Double = { for (_ <- 0 until 10) f; val ms = (0 until 15).map(_ => time(f)).sorted; ms(ms.size / 2) }
       val parse = median(inputs.foreach { case (u, c, s) => Parser.parse(Some(u), c, s, message.Reporter.create) })
-      val build = median(inputs.indices.foreach(i => Builder.build(inputs(i)._1, trees(i), inputs(i)._3, message.Reporter.create)))
+      val build = median(inputs.indices.foreach(i => Builder.build(inputs(i)._1, inputs(i)._2, trees(i), inputs(i)._3, message.Reporter.create)))
       val buildPar = median(java.util.stream.IntStream.range(0, inputs.size).parallel().forEach(i =>
-        Builder.build(inputs(i)._1, trees(i), inputs(i)._3, message.Reporter.create)))
+        Builder.build(inputs(i)._1, inputs(i)._2, trees(i), inputs(i)._3, message.Reporter.create)))
       val both = median(java.util.stream.IntStream.range(0, inputs.size).parallel().forEach { i =>
         val (u, c, s) = inputs(i)
-        Builder.build(u, Parser.parse(Some(u), c, s, message.Reporter.create).get, s, message.Reporter.create)
+        Builder.build(u, c, Parser.parse(Some(u), c, s, message.Reporter.create).get, s, message.Reporter.create)
       })
       println(f"${inputs.size} files, median of 15 after warm-up: parse $parse%.0f ms; build $build%.0f ms; build in parallel $buildPar%.0f ms; parse and build in parallel $both%.0f ms")
       assert(langs._1.rules.size > 0)
     }
+  }
+
+  "every HAMR test model builds without errors (GUMBO blocks as the pilot reads them)" in {
+    val hamr = Os.path(implicitly[sourcecode.File].value).up.up.up.up.up.up.up.up.up.up.up.up.up
+    val dirs = Seq(hamr / "codegen" / "jvm" / "src" / "test" / "resources" / "models",
+      hamr / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models").filter(_.exists)
+    // the front end's lints include a model that is meant not to parse
+    val unparsed = scala.collection.immutable.Set("Keyword_As_Parameter.sysml")
+    var n = 0
+    for (d <- dirs; f <- Os.Path.walk(d, F, F, p => p.ext == String("sysml")).elements
+         if !f.value.value.contains("/.git/") && !unparsed.contains(f.name.value)) {
+      val r = message.Reporter.create
+      val content = f.read
+      Parser.parse(Some(f.toUri), content, T, r) match {
+        case Some(tree) if !r.hasError =>
+          Builder.build(f.toUri, content, tree, T, r)
+          assert(!r.hasIssue, s"$f: ${r.messages.elements.map(_.text.value).mkString("; ")}")
+          n += 1
+        case _ => if (!f.value.value.contains("AGREE")) assert(F, s"$f does not parse")
+      }
+    }
+    assert(n > 0)
   }
 
   "an operand is a parameter: membership, feature with direction in, feature value" in {

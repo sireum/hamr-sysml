@@ -764,17 +764,29 @@ ported from the pilot: `operand` (`OperandEList`: a `ParameterMembership` with a
 bound to the operand by a `FeatureValue`) and `isReference` (it sets `isComposite` to its negation). These
 are the only features the grammars write that the metamodel does not store.
 
-- **Result:** the standard library's 93,338 elements, built from HAMR's parse trees, match those the pilot's
-  parser makes in structure, values and references (`PilotCompareTest`, against `PilotDump`'s listing; EMF
-  does not list a value equal to its default, so neither does the comparison). Positions differ for 266
-  elements that an action wraps around another (`{T.f += current}`), which get their rule's whole span;
-  step 3.
+- **Result:** the elements built from HAMR's parse trees match those the pilot's parser makes, in
+  structure, values and references, for the standard library (94 files, 93,338 elements), the pilot's KerML
+  and SysML examples (58 and 255 files, 8,306 and 54,266 elements) and HAMR's test models (the code
+  generator's, with INSPECTA-models, and the front end's: 465 files, 105,834 elements); 261,744 in all
+  (`PilotCompareTest`, against `PilotDump`'s listings; EMF does not list a value equal to its default, so
+  neither does the comparison). The only file left out is a front-end lint test that is meant not to parse.
+  Positions differ for elements that an action wraps around another (`{T.f += current}`), which get their
+  rule's whole span; step 3.
+- **Pilot behavior beyond the grammars,** found by the comparison: a requirement's short name is its `reqId`
+  (`RequirementUsageImpl` and `RequirementDefinitionImpl` set it so), a hook on a stored feature; and the
+  initialization table (`Initialization`): nine constructors in the pilot's model implementation set a value
+  and make it the feature's default for the class, such as a `FeatureChainExpression`'s operator `"."` and a
+  `FramedConcernMembership`'s kind `requirement`. They are defaults, not written values. A reference's
+  spelling is Xtext's token text, with one space where hidden tokens separate two tokens (`~ FuelPort`).
+- **GUMBO blocks** are built as the pilot builds them: `language "GUMBO" /*{ ... }*/` is a
+  `TextualRepresentation` whose language is the string and whose body is the comment, as written. The GUMBO
+  in it is translated to AIR in phase 3 (D8).
 - **Right after parsing, names and strings are as written**, quotes and escapes included; the pilot decodes
   them in post-processors (step 4). Only numbers are converted while parsing. Enumeration values are
   matched to the metamodel's literals by name (the grammars list them in another order).
 - **HAMR's grammar:** its temporal expression levels pass their operand through, and its
   `BinaryTemporalExpressionReference` is read as the pilot's `EqualityExpressionReference`. Temporal
-  operators and GUMBO blocks are not built yet.
+  operators belong to GUMBO, in phase 3.
 - **Speed:** the automata are determinized when a language is created (subset construction; each DFA
   item keeps the first path to it, as the reading did), and child symbols and rules are looked up by
   ANTLR's numeric types. Spans are computed from leaves: `ParseTree.Node.posOpt` is memoized, which takes a
