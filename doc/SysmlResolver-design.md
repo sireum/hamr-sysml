@@ -1,7 +1,7 @@
 # SysML/KerML Resolver Design: Port the Pilot Implementation's Semantics
 
-**Status:** draft, 2026-12-17. Phase 0 is done, except one model fix and running the pilot on the HAMR
-models in CI; of the front end itself, only the Xpect test reader is written. Revised after one Codex review. Decided so far:
+**Status:** draft, 2026-12-18. Phase 0 is done, except one model fix (`GumboC`). Of the front end itself,
+the Xpect test reader and phase 1's first step (parse trees) are written. Revised after one Codex review. Decided so far:
 
 - Base the resolver on the pilot implementation, and support KerML files.
 - Port the pilot's resolution code to Slang (option B), rather than calling its Java code.
@@ -14,6 +14,9 @@ models in CI; of the front end itself, only the Xpect test reader is written. Re
 - The ported files are public and open source, under the pilot's license, EPL-2.0 (D9).
 - AADL models are written in SysML v2 with the AADL libraries, as today. Users can write KerML files
   that those models use, for example to declare a data type (D10).
+- GUMBO stays embedded in `language "GUMBO"` blocks for this port (phase 3 as planned). Later, GUMBO
+  will be written natively in SysML, and the embedded form will remain supported as a deprecated
+  feature (D8).
 
 Everything marked *proposed* is open for review.
 
@@ -106,6 +109,9 @@ reverse (F4). Visibility is read only when following re-exported imports (`Info.
   `SysmlAst` has no nodes for KerML's own elements (`classifier`, `datatype`, `feature`, `assoc`,
   `behavior`, `function`, and so on).
 - File discovery looks only for `.sysml`: `HAMR.scala:161,655,664`, `AnalysisService.scala:879`.
+- Two fixes to today's parser came out of phase 1's first step: it predicts with ANTLR's SLL mode first
+  and LL only after a syntax error, which parses the standard library about ten times faster, and it
+  reports lexer errors (an invalid character was printed and skipped, and the model accepted).
 
 Because of this, HAMR cannot load the standard library. It uses a mock instead
 (`library/mock.sysml.library`; the 12 `.sysml` files in it, 260 lines) in which the KerML packages are
@@ -409,9 +415,20 @@ directories of F5 that the pilot rejects are fixed, using the forms in F5.
   HAMR models in other repositories have not been checked.
 - **Expected results:** the enumeration fix changes field order, and with it the generated code for
   those types, so those expected results need approval before they are updated.
-- **Keep them valid:** run the pilot on the models in CI.
+- **Keep them valid:** `hamr-codegen`'s CI runs the pilot on every SysML model directory of its tests
+  and of INSPECTA-models (`bin/scripts/pilot-check.sh`; the AGREE models and, until it is fixed,
+  `GumboC/sysml` are skipped).
 - **Users' models** can have the same problems. For the causes in F5, the error says how to fix the
   model, not only that a name was not resolved.
+
+**Port directions (decided).** A data or event-data port gives its direction only on its payload, inside
+the port: `port cmdVel : DataPort { in :>> type : Twist; }`, not `in port cmdVel …`. This is the form of
+the AADL working group's SysML examples and of the pilot's own examples, where no port has a direction
+of its own. It matters for redefinitions: the pilot rejects `port :>> cmdVel { … }`, as HAMR's
+platform-provided remaps write, when the redefined port has a direction and the redefinition does not
+restate it (`KerMLValidator.checkRedefinitionDirection`). The HAMR test models were changed to this form
+(258 ports; their AIR changes only in positions). Event ports still put the direction on the port,
+because `EventPort` has nothing inside to carry it (Q9).
 
 Two of today's mistakes also change what is accepted or what a name means. Compare the old and new
 resolvers on all models to find any that depend on them:
@@ -437,6 +454,35 @@ GUMBO is different: its clauses go into AIR as the GUMBO AST, which uses Slang e
 `language "GUMBO"` blocks to that AST. The names in it that refer to the SysML model, such as the
 types of state variables and method parameters, are resolved with the new resolver. One goal from the
 earlier design still applies: users should not have to write `GUMBO__Library::` by hand.
+
+**GUMBO in SysML, later (decided).** This port keeps GUMBO embedded in `language "GUMBO"` blocks, through
+HAMR's changes to the SysML grammar. Later, GUMBO will be written natively in SysML, as SysML elements
+(requirements, constraints, calculations, attributes, marked with metadata), and the embedded form will
+remain supported as a deprecated feature. Native GUMBO lets the pilot's rules resolve and validate
+contracts like any other element; today the pilot sees a GUMBO block only as text. So that it can be
+added without reworking phase 3:
+
+- the translation to AIR's GUMBO AST works from one internal form of a contract, which the embedded
+  form's builder produces now and a native form's builder can produce later;
+- HAMR's own grammar changes (`TextualRepresentation` for GUMBO blocks, `AndExpression` for temporal
+  operators, `Name` for GUMBO keywords used as names) stay separate from the generated builder, so they
+  can be kept for the deprecated form.
+
+The most developed prior art is loonwerks' `SysML-CASE` (`GUMBOLib.sysml`, `GUMBO_Definitions.sysml`,
+`SW.sysml`), which the pilot accepts without errors together with the AADL working group's library. It
+marks GUMBO elements with semantic metadata: `#statevar` on a usage, `#gumbofunction` on a `calc def`,
+and `#initialize`, `#compute`, `#guarantee`, `#assumption`, `#cases`, `#invariant`, `#integration` on
+constraints (combined, as in `#initialize #guarantee constraint …`). GUMBO's built-ins are library
+calculations (`HasEvent`, `NoSend`, `In`) and constraint definitions (`All`, `Exists`, `ExistsIn`, taking
+an expression as predicate). Its comments note what is still open: AGREE's `->` and `pre`, and typed
+literals (`u8`, `u16`, `s32` declared as units as a stopgap). Earlier prior art is in INSPECTA-models'
+`AGREE-SysMLv2`: Collins' GUMBO-to-SysML
+transformation (`GUMBO_SysMLv2/`, with a document and tools both ways: a `<Part>_GumboContract` package
+per part, `attribute` for state, `calc def` for functions, `requirement def` with `require constraint`
+for contracts) and AGREE contracts marked with semantic metadata (`agree-in-constraint-language/`). It
+leaves open, among others: marking contract kinds by metadata rather than by name, typed literals
+(`96 [s32]`), pre-state values, event tests, compute cases and handlers, information flow, and R2U2's
+temporal operators. The form is worth agreeing with the AADL working group.
 
 **Operators are library functions.** The standard library's Kernel Function Library (17 files, 1,217
 lines) declares every KerML operator as a function, and the pilot resolves `a + b` to
@@ -569,7 +615,7 @@ memory is spent where it buys speed:
 
 | Phase | Content | Done when |
 |---|---|---|
-| 0 | *Done:* list the pilot code the port needs (F4), with its license headers; extend the pilot runner to list references and targets; regenerate `hamr-sysml-parser` from pilot 2026-10 (released as `4.20261216.d903d4d`); write the Xpect reader; fix the models (D6), except `GumboC`. *To do:* run the pilot on the HAMR models in CI | the size of the port is known and accepted; the current front end passes its tests on the new parser; all the pilot's test and example files parse as they should; the pilot reports no errors on any HAMR model, and CI checks it |
+| 0 | *Done:* list the pilot code the port needs (F4), with its license headers; extend the pilot runner to list references and targets; regenerate `hamr-sysml-parser` from pilot 2026-10 (released as `4.20261216.d903d4d`); write the Xpect reader; fix the models (D6), except `GumboC`; run the pilot on the HAMR models in CI | the size of the port is known and accepted; the current front end passes its tests on the new parser; all the pilot's test and example files parse as they should; the pilot reports no errors on any HAMR model, and CI checks it |
 | 1 | Element model; builders for KerML and SysML, including the elements added after parsing | the standard library, the pilot's examples and all HAMR models build; their owners, memberships and flags match the pilot's |
 | 2 | Lookup, inheritance, effective names, implied elements, and the evaluation that resolution needs | every reference in the standard library, the examples and the HAMR models resolves to the same element as in the pilot, in any order; `scope` and `linkedName` tests pass; speed and memory are measured and acceptable |
 | 3 | GUMBO blocks; property values; translation to AIR, except KerML data types; the new front end behind an option | identical AIR for all HAMR models, and the existing front-end tests pass with it |
@@ -728,12 +774,22 @@ that code, and the two listings are what catch anything missed.
 - **Q8.** Are the rules in D10 right for KerML data types? In particular, should `ScalarValues` types be
   errors, or map to default sizes? And besides data types, should users be able to declare their own
   functions in KerML and call them from GUMBO?
+- **Q9.** How does an event port give its direction inside the port? The AADL library's `EventPort` has
+  no payload to redefine; a feature for it, declared `inout` (so that the pilot requires a direction
+  where it is redefined), would let event ports follow the same rule as data ports (D6) and fill the
+  same gap in the AADL working group's library, whose examples leave event-port directions out. Best
+  agreed with the working group.
+- **Q10.** Native GUMBO (D8): which form (loonwerks' `SysML-CASE` metadata form is the most developed),
+  agreed with whom, and when the embedded form becomes deprecated.
 
 ## Model fixes needed
 
-Not done yet. These are all the changes the HAMR test models need for the pilot to report no errors:
-57 lines in 21 files. Applied to scratch copies, they left no errors in any of the 21 models.
-Line numbers are as of 2026-12-16.
+Done on 2026-12-17 (INSPECTA-models `bf48ba45`, hamr-codegen-test `bb42ae24`), except fix B in
+`GumboC/sysml`, which is only in unpublished work. These are all the changes the HAMR test models needed
+for the pilot to report no errors: 57 lines in 21 files. Their AIR changes only in positions, and no
+generated code changes. Line numbers are as of 2026-12-16. Since then, the port-direction rule (D6)
+removed the direction before `port` from 258 data and event-data ports; with it, fix D's `out` on the
+redefinition is no longer needed, though the pilot accepts it.
 
 | Fix | Change | Note |
 |---|---|---|
