@@ -14,7 +14,8 @@ import org.sireum.test._
 class PilotCompareTest extends TestSuite {
 
   case class PElem(cls: Predef.String, container: Int, feature: Predef.String, index: Int, offset: Int, length: Int,
-                   values: Seq[(Predef.String, Predef.String)], refs: Seq[(Predef.String, Int, Predef.String)])
+                   values: Seq[(Predef.String, Predef.String)], refs: Seq[(Predef.String, Int, Predef.String)],
+                   refPositions: Seq[(Predef.String, Int, Int, Int)])
 
   def unescape(s: Predef.String): Predef.String = {
     val b = new java.lang.StringBuilder
@@ -36,9 +37,10 @@ class PilotCompareTest extends TestSuite {
       val p = line.split("\t", -1)
       p(0) match {
         case "F" => if (cur != null) files += cur -> elems; cur = unescape(p(1)); elems = Vector()
-        case "E" => elems :+= PElem(p(1), p(2).toInt, p(3), p(4).toInt, p(5).toInt, p(6).toInt, Seq(), Seq())
+        case "E" => elems :+= PElem(p(1), p(2).toInt, p(3), p(4).toInt, p(5).toInt, p(6).toInt, Seq(), Seq(), Seq())
         case "V" => val e = elems.last; elems = elems.init :+ e.copy(values = e.values :+ (p(1), unescape(p(2))))
-        case "R" => val e = elems.last; elems = elems.init :+ e.copy(refs = e.refs :+ (p(1), p(2).toInt, unescape(p(5))))
+        case "R" => val e = elems.last; elems = elems.init :+ e.copy(refs = e.refs :+ (p(1), p(2).toInt, unescape(p(5))),
+          refPositions = e.refPositions :+ (p(1), p(2).toInt, p(3).toInt, p(4).toInt))
       }
     }
     if (cur != null) files += cur -> elems
@@ -92,13 +94,13 @@ class PilotCompareTest extends TestSuite {
       val n = counts.getOrElse(name, 0)
       counts += name -> (n + 1)
       f.refs(k) match {
-        case r: Ref.Name => (name, n, r.spelling.value)
-        case r: Ref.Known => (name, n, s"#${r.target}")
+        case r: Ref.Name => ((name, n, r.spelling.value), scala.Some((name, n, f.refOffset(k).value, f.refLength(k).value)))
+        case r: Ref.Known => ((name, n, s"#${r.target}"), scala.None)
       }
     }
     val c = f.container(i).value
     PElem(t.classes(f.cls(i).value).name.value, c, if (c < 0) "-" else t.features(f.containment(i).value).name.value,
-      f.containmentIndex(i).value, f.offset(i).value, f.length(i).value, values, refs)
+      f.containmentIndex(i).value, f.offset(i).value, f.length(i).value, values, refs.map(_._1), refs.flatMap(_._2))
   }).toVector
 
   lazy val pilotDir: Os.Path = XpectTestUtil.fetchPilotTests(Os.path(implicitly[sourcecode.File].value).up.up.up.up.up.up.up.up.up.up.up.up /
@@ -155,19 +157,21 @@ class PilotCompareTest extends TestSuite {
             for (k <- kinds) valueKinds += k -> (valueKinds.getOrElse(k, 0) + 1)
           }
           if (g.refs.sorted != e.refs.sorted) problem("references", s"$path #$i ${e.cls}: built ${g.refs}, pilot ${e.refs}")
-          if (g.offset != e.offset || g.length != e.length) problem("positions (not required yet)", s"$path #$i ${e.cls}: built (${g.offset}, ${g.length}), pilot (${e.offset}, ${e.length})")
-          if (gv.sorted == e.values.sorted && g.refs.sorted == e.refs.sorted) matched += 1
+          if (g.offset != e.offset || g.length != e.length) problem("positions", s"$path #$i ${e.cls}: built (${g.offset}, ${g.length}), pilot (${e.offset}, ${e.length})")
+          if (g.refPositions.sorted != e.refPositions.sorted) problem("reference positions", s"$path #$i ${e.cls}: built ${g.refPositions}, pilot ${e.refPositions}")
+          if (gv.sorted == e.values.sorted && g.refs.sorted == e.refs.sorted && g.offset == e.offset && g.length == e.length &&
+            g.refPositions.sorted == e.refPositions.sorted) matched += 1
         }
       }
       }
     }
-    println(f"${dir.name}: ${pilot.size} files, $total elements; $matched match in structure, values and references; ${(System.nanoTime() - t0) / 1e6}%.0f ms")
+    println(f"${dir.name}: ${pilot.size} files, $total elements; $matched match in structure, values, references and positions; ${(System.nanoTime() - t0) / 1e6}%.0f ms")
     for ((k, n) <- valueKinds.toSeq.sortBy(-_._2).take(25)) println(s"   value only $k: $n")
     for ((k, v) <- problems) {
       println(s"== ${dir.name}: $k: ${v.size} files or elements")
       for (m <- v.filter(_.nonEmpty)) println(s"   $m")
     }
-    assert(problems.keys.forall(k => k.startsWith("positions") || k.endsWith("(allowed)")), dir.name)
+    assert(problems.keys.forall(k => k.endsWith("(allowed)")), dir.name)
   }
 
   // KERML_PILOT_DUMPS names a folder with PilotDump's listings: library.txt (of sysml.library), kerml.txt and

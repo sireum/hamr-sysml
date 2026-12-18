@@ -765,15 +765,21 @@ bound to the operand by a `FeatureValue`) and `isReference` (it sets `isComposit
 are the only features the grammars write that the metamodel does not store.
 
 - **Result:** the elements built from HAMR's parse trees match those the pilot's parser makes, in
-  structure, values and references, for the standard library (94 files, 93,338 elements), the pilot's KerML
+  structure, values, references and positions (of elements and of references), for the standard library (94 files, 93,338 elements), the pilot's KerML
   and SysML examples (58 and 255 files, 8,306 and 54,266 elements) and HAMR's test models (the code
   generator's, with INSPECTA-models, and the front end's: 465 files, 105,834 elements); 261,744 in all
   (`PilotCompareTest`, against `PilotDump`'s listings; EMF does not list a value equal to its default, so
   neither does the comparison; a value of another kind than its feature's, such as text for an enumeration,
   does not match). Each dump has to cover its folder's files, but for the one the pilot rejects (AGREE's
   `Integer_Toy`). The only file left out is a front-end lint test that is meant not to parse.
-  Positions differ for elements that an action wraps around another (`{T.f += current}`), which get their
-  rule's whole span; step 3.
+- **Positions** are those of the elements' nodes in Xtext's node model. An element that a rule creates
+  (lazily, or by an action) spans from the rule's first token to the last token read before the rule's
+  next action, or its end: an action makes a new node the parent of the rule's node so far
+  (`insertCompositeNode`), and the rule's later tokens go into the new node. An element with no tokens is
+  placed, with length 0, where the last token read ends (the hidden tokens after it are not in the node
+  model yet). Elements the hooks create have no position, as in the pilot. HAMR's offsets count code
+  points and the pilot's UTF-16 units: they differ only after a character outside the Basic Multilingual
+  Plane, which none of the compared files has.
 - **Pilot behavior beyond the grammars,** found by the comparison: a requirement's short name is its `reqId`
   (`RequirementUsageImpl` and `RequirementDefinitionImpl` set it so), a hook on a stored feature; and the
   initialization table (`Initialization`): nine constructors in the pilot's model implementation set a value

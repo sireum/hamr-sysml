@@ -616,9 +616,12 @@ object Dfa {
 /** Builds one file's elements from its parse tree into b. */
 @record class TreeBuilder(val lang: Language, val table: ClassTable, val hooks: Hooks, val b: ElementFileBuilder,
                           val reporter: Reporter, val source: ISZ[C], var leafSymbols: MSZ[Z],
-                          var nodeSymbols: MSZ[Z], var nodeRules: MSZ[Z]) {
+                          var nodeSymbols: MSZ[Z], var nodeRules: MSZ[Z], var lastEnd: Z) {
 
   // source: the file's text as code points (parse tree offsets count code points)
+
+  // lastEnd: where the last token read ends (an element with no tokens of its own is placed there, as Xtext
+  // places an empty node after the tokens before it; the hidden tokens that follow are not added yet)
 
   // leafSymbols(t) and nodeSymbols(t): 1 + the symbol id of leaves or nodes of ANTLR type t (0: not known yet);
   // nodeRules(t): 2 + the rule index of nodes of type t (1: not a rule of the language, 0: not known yet)
@@ -773,9 +776,51 @@ object Dfa {
     }
   }
 
-  def create(cls: String, t: ParseTree): Z = {
-    val (off, len) = TreeBuilder.offsetLength(t)
-    return b.newElement(classId(cls), off, len)
+  /** A new element of a class; its position is set when its node closes (close). */
+  def create(cls: String): Z = {
+    return b.newElement(classId(cls), -1, -1)
+  }
+
+  /** Sets the position of an element that a rule created (lazily or by an action) when its node in Xtext's
+    * node model closes: at the rule's end, or at the next action, which makes a new node the parent of the
+    * rule's node so far (AbstractInternalAntlrParser.insertCompositeNode), so that the rule's later tokens
+    * go into the new node. The span is from the rule's first token to the last token of the children read
+    * (children up to last); with no tokens, where the last token read ends, with length 0. */
+  def close(e: Z, children: ISZ[ParseTree], last: Z): Unit = {
+    var i: Z = 0
+    var firstOpt: Option[Position] = None()
+    while (firstOpt.isEmpty && i <= last) {
+      firstOpt = TreeBuilder.firstPos(children(i))
+      i = i + 1
+    }
+    firstOpt match {
+      case Some(f) =>
+        var j = last
+        var lastOpt = TreeBuilder.lastPos(children(j))
+        while (lastOpt.isEmpty) {
+          j = j - 1
+          lastOpt = TreeBuilder.lastPos(children(j))
+        }
+        val l = lastOpt.get
+        b.setPosition(e, f.offset, l.offset + l.length - f.offset)
+      case _ => b.setPosition(e, lastEnd, 0)
+    }
+  }
+
+  /** Whether a reading builds its child's rule (whose reading moves lastEnd). */
+  @pure def recurses(reading: Reading, child: ParseTree): B = {
+    reading.kind match {
+      case ReadingKind.Call => return T
+      case ReadingKind.Fragment => return T
+      case ReadingKind.Assign =>
+        child match {
+          case _: ParseTree.Node =>
+            val callee = lang.ruleList(reading.calleeIndex)
+            return callee.rule.kind == RuleKind.Parser && !callee.isDatatype && reading.op != "?="
+          case _ => return F
+        }
+      case _ => return F
+    }
   }
 
   /** Builds the root of a file's parse tree (the entry rule's node); returns the root element or -1. */
@@ -806,10 +851,16 @@ object Dfa {
     TreeBuilder.read(r.dfa, symbols) match {
       case Either.Left(steps) =>
         var current = current0
+        var open: Z = -1 // the element this rule created last, whose node is still open
+        var last: Z = -1 // the last child read
         for (step <- steps) {
           step match {
             case step: Step.Act =>
-              val e = create(step.action.typ, n)
+              if (open >= 0) {
+                close(open, children, last)
+              }
+              val e = create(step.action.typ)
+              open = e
               step.action.featureOpt match {
                 case Some(f) =>
                   if (current >= 0) {
@@ -818,8 +869,24 @@ object Dfa {
                 case _ =>
               }
               current = e
-            case step: Step.Use => current = use(n = n, r = r, current0 = current, child = children(step.child), reading = step.reading)
+            case step: Step.Use =>
+              val child = children(step.child)
+              val before = current
+              current = use(n = n, r = r, current0 = current, child = child, reading = step.reading)
+              if (before < 0 && current >= 0 && step.reading.kind != ReadingKind.Call) {
+                open = current // created as the rule's return class
+              }
+              last = step.child
+              if (!recurses(step.reading, child)) {
+                TreeBuilder.lastPos(child) match {
+                  case Some(p) => lastEnd = p.offset + p.length
+                  case _ =>
+                }
+              }
           }
+        }
+        if (open >= 0) {
+          close(open, children, last)
         }
         return current
       case Either.Right(i) =>
@@ -844,7 +911,7 @@ object Dfa {
         }
       case ReadingKind.Fragment =>
         if (current < 0) {
-          current = create(r.returnClass, n)
+          current = create(r.returnClass)
         }
         child match {
           case child: ParseTree.Node => return buildRule(child, lang.ruleList(reading.calleeIndex), current)
@@ -852,7 +919,7 @@ object Dfa {
         }
       case ReadingKind.XRef =>
         if (current < 0) {
-          current = create(r.returnClass, n)
+          current = create(r.returnClass)
         }
         val (off, len) = TreeBuilder.offsetLength(child)
         val spelling = TreeBuilder.tokenText(child)
@@ -863,7 +930,7 @@ object Dfa {
         return current
       case ReadingKind.Assign =>
         if (current < 0) {
-          current = create(r.returnClass, n)
+          current = create(r.returnClass)
         }
         child match {
           case child: ParseTree.Node =>

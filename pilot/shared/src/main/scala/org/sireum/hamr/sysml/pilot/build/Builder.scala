@@ -31,7 +31,7 @@ object Builder {
     // a record stored in another is a copy, so the elements are in tb.b
     val tb = TreeBuilder(lang = if (isSysML) sysml else kerml, table = Metamodel.table, hooks = PilotHooks(),
       b = ElementFileBuilder.create(uri), reporter = reporter, source = conversions.String.toCis(content),
-      leafSymbols = MSZ(), nodeSymbols = MSZ(), nodeRules = MSZ())
+      leafSymbols = MSZ(), nodeSymbols = MSZ(), nodeRules = MSZ(), lastEnd = 0)
     tb.buildRoot(tree)
     return tb.b.freeze()
   }
