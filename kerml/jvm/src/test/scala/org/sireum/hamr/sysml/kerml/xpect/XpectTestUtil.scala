@@ -9,12 +9,19 @@ object XpectTestUtil {
     * the KerML and SysML example folders. */
   val pilotParts: ISZ[Predef.String] = ISZ("org.omg.kerml.xpect.tests", "org.omg.sysml.xpect.tests", "sysml.library", "kerml", "sysml")
 
-  /** Downloads the pilot release's parts the tests use (pilotParts) into resourceDir/pilot, once per
-    * release, and returns that directory. */
+  /** Single files of the release the tests use, kept at their paths: the Xtext grammars. */
+  val pilotFiles: ISZ[Predef.String] = ISZ(
+    "org.omg.kerml.expressions.xtext/src/org/omg/kerml/expressions/xtext/KerMLExpressions.xtext",
+    "org.omg.kerml.xtext/src/org/omg/kerml/xtext/KerML.xtext",
+    "org.omg.sysml.xtext/src/org/omg/sysml/xtext/SysML.xtext")
+
+  /** Downloads the pilot release's parts the tests use (pilotParts and pilotFiles) into resourceDir/pilot,
+    * once per release, and returns that directory. */
   def fetchPilotTests(resourceDir: Os.Path): Os.Path = {
     val dest = resourceDir / "pilot"
     val versionFile = dest / ".version"
-    if (!versionFile.exists || versionFile.read != Pilot.release || pilotParts.elements.exists(p => !(dest / p).exists)) {
+    if (!versionFile.exists || versionFile.read != Pilot.release || pilotParts.elements.exists(p => !(dest / p).exists) ||
+      pilotFiles.elements.exists(p => !Os.path(dest.value.value + "/" + p).exists)) {
       dest.removeAll()
       val url = s"${Pilot.repository}/archive/refs/tags/${Pilot.release}.zip"
       println(s"Downloading $url ...")
@@ -27,6 +34,11 @@ object XpectTestUtil {
       dest.mkdirAll()
       for (p <- pilotParts) {
         (root / p).moveTo(dest / p)
+      }
+      for (p <- pilotFiles) {
+        val to = Os.path(dest.value.value + "/" + p)
+        to.up.mkdirAll()
+        Os.path(root.value.value + "/" + p).moveTo(to)
       }
       for (f <- root.list if ops.StringOps(f.name).startsWith("LICENSE")) {
         f.moveTo(dest / f.name)

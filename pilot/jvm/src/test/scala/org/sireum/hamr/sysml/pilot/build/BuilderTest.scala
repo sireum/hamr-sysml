@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: EPL-2.0 (this module's license; see license.md)
+package org.sireum.hamr.sysml.pilot.build
+
+import org.sireum._
+import org.sireum.hamr.sysml.kerml.Parser
+import org.sireum.hamr.sysml.kerml.model._
+import org.sireum.hamr.sysml.kerml.xpect.XpectTestUtil
+import org.sireum.hamr.sysml.pilot.metamodel._
+import org.sireum.test._
+
+/** The element builder on the standard library and on small examples. (PilotCompareTest compares every
+  * library element with the pilot's, given the pilot's dump.) */
+class BuilderTest extends TestSuite {
+
+  lazy val library: Os.Path = XpectTestUtil.fetchPilotTests(Os.path(implicitly[sourcecode.File].value).up.up.up.up.up.up.up.up.up.up.up.up /
+    "kerml" / "jvm" / "src" / "test" / "resources") / "sysml.library"
+
+  def build(src: Predef.String, isSysML: Boolean = true): ElementFile = {
+    val r = message.Reporter.create
+    val f = Builder.build("test", Parser.parse(None(), String(src), B(isSysML), r).get, B(isSysML), r)
+    assert(!r.hasIssue, r.messages.elements.map(_.text.value).mkString("; "))
+    f
+  }
+
+  def all(f: ElementFile, cls: Z): Seq[Z] = (0 until f.size.toInt).map(Z(_)).filter(e => f.classOf(e) == cls)
+
+  "every library file builds without errors" in {
+    val files = Os.Path.walk(library, F, F, p => p.ext == String("sysml") || p.ext == String("kerml"))
+    assert(files.size == 94)
+    var n: Z = 0
+    for (file <- files.elements) {
+      val r = message.Reporter.create
+      val tree = Parser.parse(Some(file.toUri), file.read, file.ext == String("sysml"), r).get
+      n = n + Builder.build(file.toUri, tree, file.ext == String("sysml"), r).size
+      assert(!r.hasIssue, s"$file: ${r.messages.elements.map(_.text.value).mkString("; ")}")
+    }
+    assert(n == Z(93338)) // as many as the pilot's parser makes
+  }
+
+  "an operand is a parameter: membership, feature with direction in, feature value" in {
+    val f = build("package P { attribute q = x + y; }")
+    val op = all(f, Cls.OperatorExpression)
+    assert(op.size == 1)
+    assert(OperatorExpression.operator(f, op.head) == Some(String("+")))
+    val members = Element.ownedRelationship(f, op.head)
+    assert(members.size == 2 && members.elements.forall(m => f.classOf(m) == Cls.ParameterMembership))
+    for (m <- members.elements) {
+      assert(Membership.visibility(f, m) == Some(VisibilityKind.PRIVATE))
+      val feature = Relationship.ownedRelatedElement(f, m)(0)
+      assert(f.classOf(feature) == Cls.Feature && Feature.direction(f, feature) == Some(FeatureDirectionKind.IN))
+      val fv = Element.ownedRelationship(f, feature)(0)
+      assert(f.classOf(fv) == Cls.FeatureValue && f.classOf(Relationship.ownedRelatedElement(f, fv)(0)) == Cls.FeatureReferenceExpression)
+    }
+  }
+
+  "ref sets isComposite false; enumeration values are the metamodel's literals" in {
+    val f = build("package P { part def A { ref part p; private in attribute q; } }")
+    val p = all(f, Cls.PartUsage).head
+    assert(Feature.isComposite(f, p) == Some(F))
+    val q = all(f, Cls.AttributeUsage).head
+    assert(Feature.direction(f, q) == Some(FeatureDirectionKind.IN))
+    assert(Membership.visibility(f, f.containerOf(q)) == Some(VisibilityKind.PRIVATE))
+  }
+
+  "names and strings are kept as written" in {
+    val f = build("package 'P Q' { attribute s = \"a\\\"b\"; }")
+    assert(Element.declaredName(f, all(f, Cls.Package).head) == Some(String("'P Q'")))
+    assert(LiteralString.value(f, all(f, Cls.LiteralString).head) == Some(String("\"a\\\"b\"")))
+  }
+}
