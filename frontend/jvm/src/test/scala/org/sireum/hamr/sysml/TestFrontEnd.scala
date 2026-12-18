@@ -133,7 +133,9 @@ abstract class TestFrontEnd extends TestSuite {
           val resultAirContent = irJSON.fromAadl(relativizedModel, F)
 
           {
-            val jsonOps = ops.StringOps(resultAirContent)
+            // the JSON writes '/' as "\/", so undo that before looking for a path (with Java's replace:
+            // ops.StringOps.replaceAllLiterally is quadratic, and an AIR file can be megabytes)
+            val jsonOps = ops.StringOps(String(resultAirContent.value.replace("\\/", "/")))
             for (sp <- allSourcePaths) {
               var prefix = sp.toUri
               if (ops.StringOps(prefix).endsWith("/")) {
