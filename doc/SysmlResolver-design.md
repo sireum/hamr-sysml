@@ -716,8 +716,33 @@ Building is not measured yet; it has the difference to the pilot's 74 ms to fit 
   **name to resolve**, with its spelling, qualified name segments and position, resolved in phase 2 into
   the resolver's table (D2); or a **known target**, set in phase 1 (a post-processor sets a feature
   typing's `typedFeature` to the feature that owns it). Phase 2 keeps known targets;
-- files are built in parallel and cached by content (D11). How elements are stored (one array of
-  records, or arrays per field) is decided by measuring the standard library.
+- files are built in parallel and cached by content (D11);
+- **a file's elements are stored as arrays per field (decided, by measurement):** the class, container,
+  containing feature and index, and position of element *i* are entry *i* of one array each; its
+  children and its values and references are ranges of shared arrays, given by start indices. Typed
+  accessor functions generated from the class table (such as `FeatureTyping.typ(file, e)` for the pilot's
+  `getType()`) keep the ported code close to the pilot's.
+
+*Measured (step 2, 2026-12-18)*, on the standard library as the pilot's parser makes it (94 files, 93,338
+elements, 30,044 values, 18,949 references), single-threaded medians after warm-up, in milliseconds. Three
+layouts were built from the same events and read by the same four workloads, which gave identical results.
+"Owners" walks from each element up to its nearest namespace, "names" makes each namespace's table of
+memberships by name, "references" reads what typings, redefinitions and subclassifications refer to, and
+"flags" reads `direction`, `isComposite` and `isAbstract`:
+
+| Layout | Build | Build, parallel | Owners | Names | References | Flags | Heap kept |
+|---|---|---|---|---|---|---|---|
+| A: a datatype per class (167, generated) | 51.5 | 7.4 | 9.3 | 18.4 | 5.3 | 4.3 | 17.9 MB |
+| B: one datatype, values in slots | 41.4 | 5.9 | 8.8 | 17.9 | 8.1 | 8.8 | 25.2 MB |
+| C: arrays per field | 31.4 | 4.4 | 4.3 | 14.4 | 5.8 | 7.2 | 8.0 MB |
+
+C builds about 40% faster than A, walks containers twice as fast and keeps less than half the memory;
+A is faster only at reading particular fields, by 1 to 3 ms over the whole library, since C scans an
+element's few values (0.3 per element here). Arrays of integers also suit the rest of the design: element
+ids are (file, index) (D2), results live beside the model, and files cached by content serialize
+directly (D11). Not included: walking the parse tree, which costs the same in every layout, and value
+positions. The measurement (the pilot dump, the generator and the Slang code) is in `layout/` in the
+archive folder.
 
 **Elements added after parsing:** the inventory's phase 1, 107 methods (894 lines). This includes what
 the post-processors call while files are loaded, such as `ElementUtil.unescapeString`, which the first
