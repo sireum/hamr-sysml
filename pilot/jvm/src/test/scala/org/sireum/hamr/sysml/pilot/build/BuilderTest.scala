@@ -123,6 +123,22 @@ class BuilderTest extends TestSuite {
     assert(found.isEmpty, found.elements.mkString("\n"))
   }
 
+  // the expected values below are what the pilot's parser makes (PilotDump)
+
+  "a file with only hidden tokens: the root spans them" in {
+    for ((src, len) <- Seq((" ", 1), ("// note\n", 8))) {
+      val f = build(src)
+      assert(f.size == Z(1) && f.offset(0).value == 0 && f.length(0).value == len, src)
+    }
+  }
+
+  "a carriage return in a quoted name is kept, in the name and in a reference" in {
+    val f = build("package 'a\rb' { part x : 'a\rb'; }\n")
+    assert(Element.declaredName(f, all(f, Cls.Package).head) == Some(String("'a\rb'")))
+    val spellings = f.refs.elements.collect { case r: Ref.Name => r.spelling }
+    assert(spellings == Seq(String("'a\rb'")))
+  }
+
   "names and strings are kept as written" in {
     val f = build("package 'P Q' { attribute s = \"a\\\"b\"; }")
     assert(Element.declaredName(f, all(f, Cls.Package).head) == Some(String("'P Q'")))

@@ -60,7 +60,8 @@ object ClassTable {
     for (c <- 0 until nc; f <- classFeatures(c)) {
       featureIndex = featureIndex + (c, features(f).name) ~> f
     }
-    return ClassTable(classes, features, enums, anc.toIS, isA.toIS, classFeatures, classIndex, featureIndex)
+    return ClassTable(classes = classes, features = features, enums = enums, ancestors = anc.toIS, isA = isA.toIS,
+      classFeatures = classFeatures, classIndex = classIndex, featureIndex = featureIndex)
   }
 }
 

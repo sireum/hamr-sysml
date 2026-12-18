@@ -296,8 +296,28 @@ object TreeBuilder {
   @pure def text(t: ParseTree): String = {
     t match {
       case t: ParseTree.Leaf => return if (t.isHidden) "" else t.text
-      case t: ParseTree.Node => return st"${(for (c <- t.children) yield text(c), "")}".render
+      case t: ParseTree.Node => return concat(for (l <- visibleLeaves(t)) yield l.text)
     }
+  }
+
+  /** Strings joined as written (ST.render would drop carriage returns, which a quoted name or a string can
+    * have). */
+  @pure def concat(parts: ISZ[String]): String = {
+    if (parts.size == 1) {
+      return parts(0)
+    }
+    var n: Z = 0
+    val cis: ISZ[ISZ[C]] = for (p <- parts) yield conversions.String.toCis(p)
+    for (cs <- cis) {
+      n = n + cs.size
+    }
+    val r = MSZ.create(n, ' ')
+    var k: Z = 0
+    for (cs <- cis; c <- cs) {
+      r(k) = c
+      k = k + 1
+    }
+    return conversions.String.fromCms(r)
   }
 
   /** A reference's spelling as Xtext's NodeModelUtils.getTokenText gives it: the tokens' text, with one space
@@ -315,7 +335,7 @@ object TreeBuilder {
       r = r :+ l.text
       end = off + len
     }
-    return st"${(r, "")}".render
+    return concat(r)
   }
 
   @pure def visibleLeaves(t: ParseTree): ISZ[ParseTree.Leaf] = {
@@ -405,13 +425,25 @@ object TreeBuilder {
     if (acc < 0) {
       return Either.Right(symbols.size)
     }
-    var steps = ISZ[Step]()
+    // the path's steps, first to last (the path links them last to first)
+    var size: Z = 0
     var p = paths(acc)
     while (p.nonEmpty) {
-      steps = p.get.step +: steps
+      size = size + 1
       p = p.get.prevOpt
     }
-    return Either.Left(steps)
+    if (size == 0) {
+      return Either.Left(ISZ())
+    }
+    val steps = MSZ.create(size, paths(acc).get.step)
+    p = paths(acc)
+    var k = size - 1
+    while (p.nonEmpty) {
+      steps(k) = p.get.step
+      k = k - 1
+      p = p.get.prevOpt
+    }
+    return Either.Left(steps.toIS)
   }
 }
 
@@ -684,29 +716,36 @@ object Dfa {
   /** The non-hidden children of a node, with HAMR's pass-through rules (rules the grammars do not have,
     * with a single node child, such as the temporal expression levels) replaced by what they pass on. */
   def children(n: ParseTree.Node): ISZ[ParseTree] = {
-    var r = ISZ[ParseTree]()
     if (n.ruleName == "ruleTextualRepresentation") {
       return gumboAsComment(n)
     }
+    val r = MSZ.create[ParseTree](n.children.size, n) // filled from the start; k of them
+    var k: Z = 0
     for (c <- n.children) {
       c match {
         case c: ParseTree.Leaf =>
           if (!c.isHidden && c.ruleName != "EOF") {
-            r = r :+ c
+            r(k) = c
+            k = k + 1
           }
         case c: ParseTree.Node =>
           val p = passThrough(c)
           if (c.ruleName == "ruleBinaryTemporalExpressionReference" && p.ruleName == "ruleEqualityExpression") {
             // HAMR's AndExpression reads the operand after 'and' as BinaryTemporalExpressionReference; without
             // temporal operators, it is the pilot's EqualityExpressionReference (a member holding the operand)
-            r = r :+ ParseTree.Node(IS[S32, ParseTree](ParseTree.Node(IS[S32, ParseTree](p), "ruleEqualityExpressionMember",
+            r(k) = ParseTree.Node(IS[S32, ParseTree](ParseTree.Node(IS[S32, ParseTree](p), "ruleEqualityExpressionMember",
               s32"-1")), "ruleEqualityExpressionReference", s32"-1")
+            k = k + 1
           } else {
-            r = r :+ p
+            r(k) = p
+            k = k + 1
           }
       }
     }
-    return r
+    if (k == r.size) {
+      return r.toIS
+    }
+    return ops.MSZOps(r).slice(0, k).toIS
   }
 
   /** A TextualRepresentation's children, with a GUMBO block (HAMR's grammar reads language "GUMBO" /*{ ... }*/
@@ -832,7 +871,13 @@ object Dfa {
             case c: ParseTree.Node =>
               val k = ruleIndexOf(c)
               if (k >= 0) {
-                return buildRule(c, lang.ruleList(k), -1)
+                val e = buildRule(c, lang.ruleList(k), -1)
+                if (e >= 0 && TreeBuilder.firstPos(c).isEmpty) {
+                  // no visible tokens: Xtext's root node then has the file's hidden tokens, and a node with no
+                  // visible tokens spans its hidden ones (AbstractNode.getLength gives the total length)
+                  b.setPosition(e, 0, source.size)
+                }
+                return e
               }
             case _ =>
           }

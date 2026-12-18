@@ -777,7 +777,8 @@ are the only features the grammars write that the metamodel does not store.
   next action, or its end: an action makes a new node the parent of the rule's node so far
   (`insertCompositeNode`), and the rule's later tokens go into the new node. An element with no tokens is
   placed, with length 0, where the last token read ends (the hidden tokens after it are not in the node
-  model yet). Elements the hooks create have no position, as in the pilot. HAMR's offsets count code
+  model yet), but for the root of a file with no visible tokens, which spans the whole file (its node has
+  the file's hidden tokens). Elements the hooks create have no position, as in the pilot. HAMR's offsets count code
   points and the pilot's UTF-16 units: they differ only after a character outside the Basic Multilingual
   Plane, which none of the compared files has.
 - **Pilot behavior beyond the grammars,** found by the comparison: a requirement's short name is its `reqId`
@@ -789,7 +790,8 @@ are the only features the grammars write that the metamodel does not store.
 - **GUMBO blocks** are built as the pilot builds them: `language "GUMBO" /*{ ... }*/` is a
   `TextualRepresentation` whose language is the string and whose body is the comment, as written. The GUMBO
   in it is translated to AIR in phase 3 (D8).
-- **Right after parsing, names and strings are as written**, quotes and escapes included; the pilot decodes
+- **Right after parsing, names and strings are as written**, quotes, escapes and raw carriage returns
+  included (token text is joined without `ST.render`, which drops carriage returns); the pilot decodes
   them in post-processors (step 4). Only numbers are converted while parsing. Enumeration values are
   matched to the metamodel's literals by name (the grammars list them in another order), including the
   five data type rules that return an enumeration (`EntryActionKind`, `DoActionKind`, `ExitActionKind`,

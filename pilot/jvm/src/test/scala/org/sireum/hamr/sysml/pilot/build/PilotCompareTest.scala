@@ -106,9 +106,14 @@ class PilotCompareTest extends TestSuite {
   lazy val pilotDir: Os.Path = XpectTestUtil.fetchPilotTests(Os.path(implicitly[sourcecode.File].value).up.up.up.up.up.up.up.up.up.up.up.up /
     "kerml" / "jvm" / "src" / "test" / "resources")
 
+  type Files = scala.collection.immutable.Set[Predef.String]
+
+  def Set(fs: Predef.String*): Files = scala.collection.immutable.Set(fs: _*)
+
   /** Compares the files of a folder with the dump of what the pilot's parser makes of them. The dump has to
-    * cover the folder's files, but for those in notInDump (which the pilot rejects, so PilotDump skips). */
-  def compare(dump: Os.Path, dir: Os.Path, notInDump: scala.collection.immutable.Set[Predef.String]): Unit = {
+    * cover the folder's files, but for those in notInDump (which the pilot rejects, so PilotDump skips);
+    * HAMR's parser has to read them all, but for those in unparsed (meant not to parse). */
+  def compare(dump: Os.Path, dir: Os.Path, notInDump: Files, unparsed: Files): Unit = {
     assert(dump.exists, s"$dump does not exist")
     val pilot = readDump(dump.value.value)
     assert(pilot.nonEmpty, s"$dump lists no files")
@@ -122,6 +127,7 @@ class PilotCompareTest extends TestSuite {
     for (f <- (files -- pilot.keySet -- notInDump).toSeq.sorted) problem("not in the pilot's dump", f)
     for (f <- (notInDump -- files).toSeq.sorted) problem("listed as not in the dump, but not in the folder", f)
     for (f <- (notInDump & pilot.keySet).toSeq.sorted) problem("listed as not in the dump, but in it", f)
+    for (f <- (unparsed -- pilot.keySet).toSeq.sorted) problem("listed as not parsed, but not in the dump", f)
     var valueKinds = Predef.Map[Predef.String, Int]()
     var total = 0
     var matched = 0
@@ -133,9 +139,10 @@ class PilotCompareTest extends TestSuite {
       val treeOpt = Parser.parse(Some(file.toUri), content, file.ext == String("sysml"), reporter)
       if (treeOpt.isEmpty || reporter.hasError) {
         // HAMR's grammar reads GUMBO, which the pilot reads as a comment: HAMR can reject what the pilot does not
-        val kind = if (content.value.contains("/*{")) "not parsed by HAMR's parser, with GUMBO (allowed)" else "not parsed by HAMR's parser"
+        val kind = if (unparsed.contains(path)) "not parsed by HAMR's parser, as listed (allowed)" else "not parsed by HAMR's parser"
         problem(kind, s"$path: ${reporter.messages.elements.headOption.map(_.text.value).getOrElse("")}")
       } else {
+      if (unparsed.contains(path)) problem("listed as not parsed, but parsed", path)
       val tree = treeOpt.get
       val built = Builder.build(file.toUri, content, tree, file.ext == String("sysml"), reporter)
       for (m <- reporter.messages.elements.take(3)) problem("builder error", s"$path: ${m.text}")
@@ -171,6 +178,7 @@ class PilotCompareTest extends TestSuite {
       println(s"== ${dir.name}: $k: ${v.size} files or elements")
       for (m <- v.filter(_.nonEmpty)) println(s"   $m")
     }
+    assert(total > 0, s"${dir.name}: no elements compared")
     assert(problems.keys.forall(k => k.endsWith("(allowed)")), dir.name)
   }
 
@@ -192,15 +200,15 @@ class PilotCompareTest extends TestSuite {
   }
 
   "the standard library's elements match the pilot's" in {
-    for (d <- dumps) compare(d / "library.txt", pilotDir / "sysml.library", scala.collection.immutable.Set())
+    for (d <- dumps) compare(d / "library.txt", pilotDir / "sysml.library", Set(), Set())
   }
 
   "the KerML examples' elements match the pilot's" in {
-    for (d <- dumps) compare(d / "kerml.txt", pilotDir / "kerml", scala.collection.immutable.Set())
+    for (d <- dumps) compare(d / "kerml.txt", pilotDir / "kerml", Set(), Set())
   }
 
   "the SysML examples' elements match the pilot's" in {
-    for (d <- dumps) compare(d / "sysml.txt", pilotDir / "sysml", scala.collection.immutable.Set())
+    for (d <- dumps) compare(d / "sysml.txt", pilotDir / "sysml", Set(), Set())
   }
 
   // HAMR's models (codegen.txt, frontend.txt), with GUMBO blocks, which the pilot reads as comments
@@ -211,11 +219,13 @@ class PilotCompareTest extends TestSuite {
     for (d <- dumps; dump <- optional(d, "codegen.txt"))
       compare(dump, hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models",
         // AGREE's own syntax inside a language comment, which the pilot does not read as SysML
-        scala.collection.immutable.Set("INSPECTA-models/AGREE-SysMLv2/agree-in-language-comment/Integer_Toy.sysml"))
+        Set("INSPECTA-models/AGREE-SysMLv2/agree-in-language-comment/Integer_Toy.sysml"), Set())
   }
 
   "HAMR's front end models' elements match the pilot's" in {
     for (d <- dumps; dump <- optional(d, "frontend.txt"))
-      compare(dump, hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", scala.collection.immutable.Set())
+      compare(dump, hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", Set(),
+        // a lint test that is meant not to parse
+        Set("internal/gumbo/lints/keyword-as-parameter/Keyword_As_Parameter.sysml"))
   }
 }
