@@ -284,7 +284,7 @@ object Xtext {
           eat("")
         }
         eat(";")
-        return GRule(name, kind, returnsOpt, GElem.Group(ISZ()), ISZ())
+        return GRule(name = name, kind = kind, returnsOpt = returnsOpt, body = GElem.Group(ISZ()), literals = ISZ())
       }
       if (kind == RuleKind.Enum) {
         var literals = ISZ[(String, String)]()
@@ -304,11 +304,11 @@ object Xtext {
           }
         }
         eat(";")
-        return GRule(name, kind, returnsOpt, GElem.Group(ISZ()), literals)
+        return GRule(name = name, kind = kind, returnsOpt = returnsOpt, body = GElem.Group(ISZ()), literals = literals)
       }
       val body = alternatives()
       eat(";")
-      return GRule(name, kind, returnsOpt, body, ISZ())
+      return GRule(name = name, kind = kind, returnsOpt = returnsOpt, body = body, literals = ISZ())
     }
 
     def alternatives(): GElem = {

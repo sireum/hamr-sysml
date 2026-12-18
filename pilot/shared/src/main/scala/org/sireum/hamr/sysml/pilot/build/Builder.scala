@@ -29,8 +29,9 @@ object Builder {
   /** The elements of a file (its URI, its content, and its parse tree). */
   def build(uri: String, content: String, tree: ParseTree, isSysML: B, reporter: Reporter): ElementFile = {
     // a record stored in another is a copy, so the elements are in tb.b
-    val tb = TreeBuilder(if (isSysML) sysml else kerml, Metamodel.table, PilotHooks(), ElementFileBuilder.create(uri), reporter,
-      conversions.String.toCis(content), MSZ(), MSZ(), MSZ())
+    val tb = TreeBuilder(lang = if (isSysML) sysml else kerml, table = Metamodel.table, hooks = PilotHooks(),
+      b = ElementFileBuilder.create(uri), reporter = reporter, source = conversions.String.toCis(content),
+      leafSymbols = MSZ(), nodeSymbols = MSZ(), nodeRules = MSZ())
     tb.buildRoot(tree)
     return tb.b.freeze()
   }

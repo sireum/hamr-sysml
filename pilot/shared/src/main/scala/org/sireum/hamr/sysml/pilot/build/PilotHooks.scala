@@ -54,11 +54,11 @@ import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat, FeatureDirectionKind, M
       // RequirementUsageImpl and RequirementDefinitionImpl.setDeclaredShortName: setReqId
       val c = b.classOf(owner)
       if (Metamodel.table.isSubclass(c, Cls.RequirementUsage)) {
-        b.addValue(owner, Feat.RequirementUsage_reqId, v, offset, length)
+        b.addValue(e = owner, feature = Feat.RequirementUsage_reqId, v = v, off = offset, len = length)
         return T
       }
       if (Metamodel.table.isSubclass(c, Cls.RequirementDefinition)) {
-        b.addValue(owner, Feat.RequirementDefinition_reqId, v, offset, length)
+        b.addValue(e = owner, feature = Feat.RequirementDefinition_reqId, v = v, off = offset, len = length)
         return T
       }
       return F
@@ -67,7 +67,7 @@ import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat, FeatureDirectionKind, M
       // Usage_isReference_SettingDelegate.set: isComposite is the negation of isReference
       v match {
         case v: Value.Bool =>
-          b.addValue(owner, Feat.Feature_isComposite, Value.Bool(!v.value), offset, length)
+          b.addValue(e = owner, feature = Feat.Feature_isComposite, v = Value.Bool(!v.value), off = offset, len = length)
           return T
         case _ =>
       }
@@ -92,7 +92,7 @@ object PilotHooks {
     val membership = b.newElement(Cls.ParameterMembership, -1, -1)
     b.attach(feature, membership, Feat.Relationship_ownedRelatedElement)
     b.attach(membership, expression, Feat.Element_ownedRelationship)
-    b.addValue(feature, Feat.Feature_direction, Value.Enum(FeatureDirectionKind.IN), -1, -1)
-    b.addValue(membership, Feat.Membership_visibility, Value.Enum(VisibilityKind.PRIVATE), -1, -1)
+    b.addValue(e = feature, feature = Feat.Feature_direction, v = Value.Enum(FeatureDirectionKind.IN), off = -1, len = -1)
+    b.addValue(e = membership, feature = Feat.Membership_visibility, v = Value.Enum(VisibilityKind.PRIVATE), off = -1, len = -1)
   }
 }

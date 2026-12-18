@@ -87,6 +87,30 @@ object ElementFileBuilder {
     attachOrder.append(toS32(child))
   }
 
+  /** Leaves out an element that has no container, with what it contains: a builder could not attach it, and
+    * has reported why. */
+  def discard(e: Z): Unit = {
+    if (container.data(e) != s32"-1") {
+      halt(s"$uri: element $e has a container")
+    }
+    container.data(e) = s32"-2"
+  }
+
+  /** Whether e or one of its containers is discarded (containers followed at most size times, since
+    * elements not in the root can contain each other in a cycle). */
+  @pure def isDiscarded(e: Z): B = {
+    var x = e
+    var steps: Z = 0
+    while (x >= 0 && steps <= cls.size) {
+      if (container.data(x) == s32"-2") {
+        return T
+      }
+      x = container.data(x).toZ
+      steps = steps + 1
+    }
+    return F
+  }
+
   /** Adds a value for a feature of e, written at (off, len) (-1 if it has no position of its own). */
   def addValue(e: Z, feature: Z, v: Value, off: Z, len: Z): Unit = {
     valueElement.append(toS32(e))
@@ -106,8 +130,9 @@ object ElementFileBuilder {
     refLength.append(toS32(len))
   }
 
-  /** The file, with its elements in containment pre-order. Halts if there is not exactly one element with
-    * no container, or if an element is not contained, directly or not, in it. */
+  /** The file, with its elements in containment pre-order, without the discarded ones. Halts if there is not
+    * exactly one element with no container (discarded ones aside), or if an element is not contained, directly
+    * or not, in it or in a discarded one. */
   def freeze(): ElementFile = {
     val n = cls.size
 
@@ -117,6 +142,7 @@ object ElementFileBuilder {
       val p = container.data(attachOrder.data(k).toZ).toZ
       start(p + 1) = start(p + 1) + 1
     }
+    // (an attached element's container is never discarded: discard requires no container, so p >= 0)
     for (p <- 1 until n + 1) {
       start(p) = start(p) + start(p - 1)
     }
@@ -181,23 +207,30 @@ object ElementFileBuilder {
     }
     if (next != n) {
       var missing = ISZ[Z]()
-      for (e <- 0 until n if newOf(e) < 0) {
+      for (e <- 0 until n if newOf(e) < 0 && !isDiscarded(e)) {
         missing = missing :+ e
       }
-      halt(s"$uri: ${n - next} elements are not contained in the root: $missing")
+      if (missing.nonEmpty) {
+        halt(s"$uri: ${missing.size} elements are not contained in the root: $missing")
+      }
+    }
+    val m = next
+    var nkids: Z = 0
+    for (k <- 0 until attachOrder.size if newOf(attachOrder.data(k).toZ) >= 0) {
+      nkids = nkids + 1
     }
 
     // elements, in the new order
-    val ncls = MSZ.create(n, s32"0")
-    val ncontainer = MSZ.create(n, s32"-1")
-    val ncontainment = MSZ.create(n, s32"-1")
-    val nindex = MSZ.create(n, s32"0")
-    val noffset = MSZ.create(n, s32"0")
-    val nlength = MSZ.create(n, s32"0")
-    val nchildStart = MSZ.create(n + 1, s32"0")
-    val nchildren = MSZ.create(attachOrder.size, s32"0")
+    val ncls = MSZ.create(m, s32"0")
+    val ncontainer = MSZ.create(m, s32"-1")
+    val ncontainment = MSZ.create(m, s32"-1")
+    val nindex = MSZ.create(m, s32"0")
+    val noffset = MSZ.create(m, s32"0")
+    val nlength = MSZ.create(m, s32"0")
+    val nchildStart = MSZ.create(m + 1, s32"0")
+    val nchildren = MSZ.create(nkids, s32"0")
     var nc: Z = 0
-    for (i <- 0 until n) {
+    for (i <- 0 until m) {
       val e = oldOf(i)
       ncls(i) = cls.data(e)
       noffset(i) = offset.data(e)
@@ -224,12 +257,12 @@ object ElementFileBuilder {
         k = k + 1
       }
     }
-    nchildStart(n) = toS32(nc)
+    nchildStart(m) = toS32(nc)
 
     // values and references, grouped by element in the new order, each element's in the order they were set
     val newOfIS: ISZ[Z] = newOf.toIS
-    val (valueStart, valueOrder) = group(valueElement, newOfIS, n)
-    val (refStart, refOrder) = group(refElement, newOfIS, n)
+    val (valueStart, valueOrder) = group(valueElement, newOfIS, m)
+    val (refStart, refOrder) = group(refElement, newOfIS, m)
     val nrefs: ISZ[Ref] = for (k <- refOrder) yield renumber(refs.data(k), newOfIS)
 
     return ElementFile(
@@ -256,29 +289,39 @@ object ElementFileBuilder {
 
   @pure def renumber(r: Ref, newOf: ISZ[Z]): Ref = {
     r match {
-      case r: Ref.Known => return Ref.Known(newOf(r.target))
+      case r: Ref.Known =>
+        if (newOf(r.target) < 0) {
+          halt(s"$uri: a reference to discarded element ${r.target}")
+        }
+        return Ref.Known(newOf(r.target))
       case _ => return r
     }
   }
 
-  /** Groups entries by their element's new number, stably: each element's start in the result, and the
-    * entries' old indices in their new order. */
+  /** Groups entries by their element's new number, stably, leaving out those of discarded elements (no new
+    * number): each element's start in the result, and the entries' old indices in their new order. */
   @pure def group(element: Buffer[S32], newOf: ISZ[Z], n: Z): (ISZ[S32], ISZ[Z]) = {
     val m = element.size
     val start = MSZ.create(n + 1, 0)
+    var kept: Z = 0
     for (k <- 0 until m) {
       val e = newOf(element.data(k).toZ)
-      start(e + 1) = start(e + 1) + 1
+      if (e >= 0) {
+        start(e + 1) = start(e + 1) + 1
+        kept = kept + 1
+      }
     }
     for (e <- 1 until n + 1) {
       start(e) = start(e) + start(e - 1)
     }
     val fill = MSZ.create(n, 0)
-    val order = MSZ.create(m, 0)
+    val order = MSZ.create(kept, 0)
     for (k <- 0 until m) {
       val e = newOf(element.data(k).toZ)
-      order(start(e) + fill(e)) = k
-      fill(e) = fill(e) + 1
+      if (e >= 0) {
+        order(start(e) + fill(e)) = k
+        fill(e) = fill(e) + 1
+      }
     }
     val startIS: ISZ[Z] = start.toIS
     val starts: ISZ[S32] = for (s <- startIS) yield conversions.Z.toS32(s)

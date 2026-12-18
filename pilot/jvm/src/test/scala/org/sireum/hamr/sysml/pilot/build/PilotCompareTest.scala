@@ -65,7 +65,15 @@ class PilotCompareTest extends TestSuite {
           }).toList)
       yield (t.classes(c).name.value, t.features(f).name.value) -> d).toMap
 
-  def show(v: Value, feature: Int): Predef.String = v match {
+  /** A value as the pilot's dump writes it; a value of another kind than its feature's is marked, so that it
+    * does not match (text where the pilot has an enumeration literal, say). */
+  def show(v: Value, feature: Int): Predef.String = (v, t.features(feature).kind) match {
+    case (_: Value.Str, FeatureKind.Str) | (_: Value.Bool, FeatureKind.Bool) | (_: Value.Int, FeatureKind.Int) |
+         (_: Value.Real, FeatureKind.Real) | (_: Value.Enum, FeatureKind.Enum) => showValue(v, feature)
+    case (_, k) => s"(${v.getClass.getSimpleName} for a $k feature) ${showValue(v, feature)}"
+  }
+
+  def showValue(v: Value, feature: Int): Predef.String = v match {
     case v: Value.Str => v.value.value
     case v: Value.Bool => if (v.value) "true" else "false"
     case v: Value.Int => v.value.toString
@@ -96,14 +104,22 @@ class PilotCompareTest extends TestSuite {
   lazy val pilotDir: Os.Path = XpectTestUtil.fetchPilotTests(Os.path(implicitly[sourcecode.File].value).up.up.up.up.up.up.up.up.up.up.up.up /
     "kerml" / "jvm" / "src" / "test" / "resources")
 
-  /** Compares the files of a pilot folder with the dump of what the pilot's parser makes of them. */
-  def compare(dump: Os.Path, dir: Os.Path): Unit = {
+  /** Compares the files of a folder with the dump of what the pilot's parser makes of them. The dump has to
+    * cover the folder's files, but for those in notInDump (which the pilot rejects, so PilotDump skips). */
+  def compare(dump: Os.Path, dir: Os.Path, notInDump: scala.collection.immutable.Set[Predef.String]): Unit = {
+    assert(dump.exists, s"$dump does not exist")
     val pilot = readDump(dump.value.value)
+    assert(pilot.nonEmpty, s"$dump lists no files")
+    val files = Os.Path.walk(dir, F, F, p => p.ext == String("sysml") || p.ext == String("kerml")).elements
+      .map(_.value.value.substring(dir.value.value.length + 1)).filter(!_.contains(".git/")).toSet
     var problems = Predef.Map[Predef.String, Vector[Predef.String]]()
     def problem(kind: Predef.String, msg: => Predef.String): Unit = {
       val v = problems.getOrElse(kind, Vector())
       problems += kind -> (if (v.size < 6) v :+ msg else v :+ "")
     }
+    for (f <- (files -- pilot.keySet -- notInDump).toSeq.sorted) problem("not in the pilot's dump", f)
+    for (f <- (notInDump -- files).toSeq.sorted) problem("listed as not in the dump, but not in the folder", f)
+    for (f <- (notInDump & pilot.keySet).toSeq.sorted) problem("listed as not in the dump, but in it", f)
     var valueKinds = Predef.Map[Predef.String, Int]()
     var total = 0
     var matched = 0
@@ -115,7 +131,8 @@ class PilotCompareTest extends TestSuite {
       val treeOpt = Parser.parse(Some(file.toUri), content, file.ext == String("sysml"), reporter)
       if (treeOpt.isEmpty || reporter.hasError) {
         // HAMR's grammar reads GUMBO, which the pilot reads as a comment: HAMR can reject what the pilot does not
-        problem("not parsed by HAMR's parser (allowed)", s"$path: ${reporter.messages.elements.headOption.map(_.text.value).getOrElse("")}")
+        val kind = if (content.value.contains("/*{")) "not parsed by HAMR's parser, with GUMBO (allowed)" else "not parsed by HAMR's parser"
+        problem(kind, s"$path: ${reporter.messages.elements.headOption.map(_.text.value).getOrElse("")}")
       } else {
       val tree = treeOpt.get
       val built = Builder.build(file.toUri, content, tree, file.ext == String("sysml"), reporter)
@@ -157,18 +174,29 @@ class PilotCompareTest extends TestSuite {
   // sysml.txt (of the pilot's KerML and SysML examples), and, if there, codegen.txt and frontend.txt (of
   // HAMR's test models)
 
-  def dumps: scala.Option[Os.Path] = scala.Option(System.getenv("KERML_PILOT_DUMPS")).map(d => Os.path(d))
+  def dumps: scala.Option[Os.Path] = {
+    val r = scala.Option(System.getenv("KERML_PILOT_DUMPS")).map(d => Os.path(d))
+    if (r.isEmpty) println("skipped: KERML_PILOT_DUMPS is not set")
+    r
+  }
+
+  /** The dump, if it is there (it may be left out for a folder that is not always there). */
+  def optional(d: Os.Path, name: Predef.String): scala.Option[Os.Path] = {
+    val r = if ((d / name).exists) scala.Some(d / name) else scala.None
+    if (r.isEmpty) println(s"skipped: no $name in $d")
+    r
+  }
 
   "the standard library's elements match the pilot's" in {
-    for (d <- dumps) compare(d / "library.txt", pilotDir / "sysml.library")
+    for (d <- dumps) compare(d / "library.txt", pilotDir / "sysml.library", scala.collection.immutable.Set())
   }
 
   "the KerML examples' elements match the pilot's" in {
-    for (d <- dumps) compare(d / "kerml.txt", pilotDir / "kerml")
+    for (d <- dumps) compare(d / "kerml.txt", pilotDir / "kerml", scala.collection.immutable.Set())
   }
 
   "the SysML examples' elements match the pilot's" in {
-    for (d <- dumps) compare(d / "sysml.txt", pilotDir / "sysml")
+    for (d <- dumps) compare(d / "sysml.txt", pilotDir / "sysml", scala.collection.immutable.Set())
   }
 
   // HAMR's models (codegen.txt, frontend.txt), with GUMBO blocks, which the pilot reads as comments
@@ -176,10 +204,14 @@ class PilotCompareTest extends TestSuite {
   lazy val hamrDir: Os.Path = Os.path(implicitly[sourcecode.File].value).up.up.up.up.up.up.up.up.up.up.up.up.up
 
   "HAMR's code generator models' elements match the pilot's" in {
-    for (d <- dumps if (d / "codegen.txt").exists) compare(d / "codegen.txt", hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models")
+    for (d <- dumps; dump <- optional(d, "codegen.txt"))
+      compare(dump, hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models",
+        // AGREE's own syntax inside a language comment, which the pilot does not read as SysML
+        scala.collection.immutable.Set("INSPECTA-models/AGREE-SysMLv2/agree-in-language-comment/Integer_Toy.sysml"))
   }
 
   "HAMR's front end models' elements match the pilot's" in {
-    for (d <- dumps if (d / "frontend.txt").exists) compare(d / "frontend.txt", hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models")
+    for (d <- dumps; dump <- optional(d, "frontend.txt"))
+      compare(dump, hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", scala.collection.immutable.Set())
   }
 }

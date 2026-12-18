@@ -98,6 +98,28 @@ class ElementFileBuilderTest extends TestSuite {
     assert(halts(b.attach(x, r, owned)).contains("already has a container"))
   }
 
+  "a discarded element is left out, with what it contains, its values and its references" in {
+    val b = ElementFileBuilder.create("test")
+    val root = b.newElement(Root, 0, 30)
+    val m = b.newElement(Member, 2, 5)
+    b.attach(m, root, owned)
+    val lost = b.newElement(Member, 10, 9)
+    val inLost = b.newElement(Thing, 12, 3)
+    b.attach(inLost, lost, related)
+    b.addValue(inLost, name, Value.Str("x"), 12, 1)
+    b.addRef(lost, target, Ref.Name("y", ISZ("y")), 14, 1)
+    val t = b.newElement(Thing, 20, 3)
+    b.attach(t, m, related)
+    b.addValue(t, name, Value.Str("a"), 20, 1)
+    b.discard(lost)
+    val f = b.freeze()
+    assert(f.size == Z(3))
+    assert(f.cls == ISZ(Root, Member, Thing).map(c => conversions.Z.toS32(c)))
+    assert(f.values.elements == Seq(Value.Str("a")) && f.refs.isEmpty)
+    assert(f.children.size == 2)
+    assert(halts(b.discard(m)).contains("has a container"))
+  }
+
   "an empty file freezes" in {
     val f = ElementFileBuilder.create("empty").freeze()
     assert(f.size == Z(0) && f.childStart.size == 1)

@@ -769,7 +769,9 @@ are the only features the grammars write that the metamodel does not store.
   and SysML examples (58 and 255 files, 8,306 and 54,266 elements) and HAMR's test models (the code
   generator's, with INSPECTA-models, and the front end's: 465 files, 105,834 elements); 261,744 in all
   (`PilotCompareTest`, against `PilotDump`'s listings; EMF does not list a value equal to its default, so
-  neither does the comparison). The only file left out is a front-end lint test that is meant not to parse.
+  neither does the comparison; a value of another kind than its feature's, such as text for an enumeration,
+  does not match). Each dump has to cover its folder's files, but for the one the pilot rejects (AGREE's
+  `Integer_Toy`). The only file left out is a front-end lint test that is meant not to parse.
   Positions differ for elements that an action wraps around another (`{T.f += current}`), which get their
   rule's whole span; step 3.
 - **Pilot behavior beyond the grammars,** found by the comparison: a requirement's short name is its `reqId`
@@ -783,14 +785,21 @@ are the only features the grammars write that the metamodel does not store.
   in it is translated to AIR in phase 3 (D8).
 - **Right after parsing, names and strings are as written**, quotes and escapes included; the pilot decodes
   them in post-processors (step 4). Only numbers are converted while parsing. Enumeration values are
-  matched to the metamodel's literals by name (the grammars list them in another order).
+  matched to the metamodel's literals by name (the grammars list them in another order), including the
+  five data type rules that return an enumeration (`EntryActionKind`, `DoActionKind`, `ExitActionKind`,
+  `TimeTriggerKind`, `ChangeTriggerKind`), whose text is the literal.
 - **HAMR's grammar:** its temporal expression levels pass their operand through, and its
   `BinaryTemporalExpressionReference` is read as the pilot's `EqualityExpressionReference`. Temporal
   operators belong to GUMBO, in phase 3.
-- **Speed:** the automata are determinized when a language is created (subset construction; each DFA
-  item keeps the first path to it, as the reading did), and child symbols and rules are looked up by
-  ANTLR's numeric types. Spans are computed from leaves: `ParseTree.Node.posOpt` is memoized, which takes a
-  lock, and cost a third of the time in parallel. On the library, after warm-up: building 400 ms
+- **One reading:** each DFA item keeps one path to it, whichever the construction reaches first, which is
+  not always Xtext's first alternative. That is the grammar's reading only if every path that reads the same
+  children carries out the same steps (actions, assignments, calls). `Dfa.ambiguities` checks this, and a
+  test runs it on both languages: no rule of the pilot's grammars has two such paths. A grammar change that
+  brings one in (HAMR's rules, native GUMBO, a new pilot release) fails the test, and has to say which
+  reading it means.
+- **Speed:** the automata are determinized when a language is created (subset construction), and child
+  symbols and rules are looked up by ANTLR's numeric types. Spans are computed from leaves:
+  `ParseTree.Node.posOpt` is memoized, which takes a lock, and cost a third of the time in parallel. On the library, after warm-up: building 400 ms
   single-threaded (3.5 s before), 65 ms with the files in parallel; parsing and building together in
   parallel, 75 ms (the pilot's parser alone, single-threaded: 74 ms). What remains is spread over Slang's
   general costs (`Z` arithmetic, boxing, sequence copies): reading children 31% (the path, extended for

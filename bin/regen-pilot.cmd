@@ -468,7 +468,7 @@ val grammarFiles: ISZ[(String, String)] = ISZ(
 
 @pure def hex4(c: C): String = {
   val digits = conversions.String.toCis("0123456789abcdef")
-  var v = conversions.U32.toZ(conversions.C.toU32(c))
+  var v = c.toZ
   if (v > 0xFFFF) {
     halt(s"character outside the Basic Multilingual Plane: $v")
   }

@@ -107,6 +107,22 @@ class BuilderTest extends TestSuite {
     assert(Membership.visibility(f, f.containerOf(q)) == Some(VisibilityKind.PRIVATE))
   }
 
+  "data type rules that return an enumeration give its literals (entry, do, exit; at, after, when)" in {
+    val f = build("package P { state def S { entry action a; do action b; exit action c; } " +
+      "action def A { accept at t; accept after d; accept when c; } }")
+    val subactions = all(f, Cls.StateSubactionMembership)
+    assert(subactions.map(m => StateSubactionMembership.kind(f, m)) ==
+      Seq(Some(StateSubactionKind.ENTRY), Some(StateSubactionKind.DO), Some(StateSubactionKind.EXIT)))
+    val triggers = all(f, Cls.TriggerInvocationExpression)
+    assert(triggers.map(e => TriggerInvocationExpression.kind(f, e)) ==
+      Seq(Some(TriggerKind.AT), Some(TriggerKind.AFTER), Some(TriggerKind.WHEN)))
+  }
+
+  "every path that reads the same children carries out the same steps, in both languages" in {
+    val found = Builder.kerml.ambiguities ++ Builder.sysml.ambiguities
+    assert(found.isEmpty, found.elements.mkString("\n"))
+  }
+
   "names and strings are kept as written" in {
     val f = build("package 'P Q' { attribute s = \"a\\\"b\"; }")
     assert(Element.declaredName(f, all(f, Cls.Package).head) == Some(String("'P Q'")))
