@@ -52,35 +52,40 @@ object ClassTable {
     }
     val classFeatures: ISZ[ISZ[Z]] = for (c <- 0 until nc) yield
       for (f <- features.indices if isA(c * nc + features(f).owner)) yield f
-    return ClassTable(classes, features, enums, anc.toIS, isA.toIS, classFeatures)
+    var classIndex = HashMap.empty[String, Z]
+    for (c <- classes.indices) {
+      classIndex = classIndex + classes(c).name ~> c
+    }
+    var featureIndex = HashMap.empty[(Z, String), Z]
+    for (c <- 0 until nc; f <- classFeatures(c)) {
+      featureIndex = featureIndex + (c, features(f).name) ~> f
+    }
+    return ClassTable(classes, features, enums, anc.toIS, isA.toIS, classFeatures, classIndex, featureIndex)
   }
 }
 
 /** A metamodel's classes, stored features and enumerations, with what is derived from them: each class's
-  * ancestors (itself first), whether one class is a subclass of another, and each class's features. */
+  * ancestors (itself first), whether one class is a subclass of another, each class's features, and
+  * indices of the classes by name and of each class's features by name. */
 @datatype class ClassTable(val classes: ISZ[ClassInfo],
                            val features: ISZ[FeatureInfo],
                            val enums: ISZ[EnumInfo],
                            val ancestors: ISZ[ISZ[Z]],
                            val isA: ISZ[B],
-                           val classFeatures: ISZ[ISZ[Z]]) {
+                           val classFeatures: ISZ[ISZ[Z]],
+                           val classIndex: HashMap[String, Z],
+                           val featureIndex: HashMap[(Z, String), Z]) {
 
   /** Whether class c is d or a subclass of d. */
   @strictpure def isSubclass(c: Z, d: Z): B = isA(c * classes.size + d)
 
   @pure def classId(name: String): Option[Z] = {
-    for (c <- classes.indices if classes(c).name == name) {
-      return Some(c)
-    }
-    return None()
+    return classIndex.get(name)
   }
 
   /** The feature of class c (its own or inherited) with a name. */
   @pure def featureId(c: Z, name: String): Option[Z] = {
-    for (f <- classFeatures(c) if features(f).name == name) {
-      return Some(f)
-    }
-    return None()
+    return featureIndex.get((c, name))
   }
 
   @pure def enumId(name: String): Option[Z] = {

@@ -31,9 +31,10 @@ import org.sireum.hamr.sysml.kerml.xtext._
 }
 
 /** What a child means: kind; for Assign and XRef the feature and operator; for Call, Fragment and Assign of
-  * a rule the called rule (its grammar name), for XRef the referenced type. */
+  * a rule the called rule (its grammar name, and its index in the language's rules, -1 if none), for XRef
+  * the referenced type. */
 @datatype class Reading(val kind: ReadingKind.Type, val feature: String, val op: String, val callee: String,
-                        val xrefType: String)
+                        val xrefType: String, val calleeIndex: Z)
 
 @datatype class SymEdge(val to: Z, val symbol: String, val reading: Reading)
 
@@ -42,16 +43,23 @@ import org.sireum.hamr.sysml.kerml.xtext._
 @datatype class Automaton(val start: Z, val accept: Z, val eps: ISZ[ISZ[EpsEdge]], val syms: ISZ[ISZ[SymEdge]])
 
 /** A rule as the builder uses it: isDatatype for parser rules that only produce text. */
-@datatype class RuleInfo(val rule: GRule, val isDatatype: B, val returnClass: String, val automaton: Automaton)
+@datatype class RuleInfo(val rule: GRule, val isDatatype: B, val returnClass: String, val automaton: Automaton,
+                        val dfa: Dfa)
 
-/** The rules of a language (its grammar and those it is declared "with"; its own win), by grammar name. */
-@datatype class Language(val rules: HashMap[String, RuleInfo], val terminals: HashSet[String]) {
+/** The rules of a language (its grammar and those it is declared "with"; its own win): in ruleList, and
+  * their indices there by grammar name and by the name of their parse tree nodes ("rule" and the grammar
+  * name); and the child symbols its automata read, numbered (symbolIds). */
+@datatype class Language(val rules: HashMap[String, RuleInfo],
+                         val ruleList: ISZ[RuleInfo],
+                         val nodeIndex: HashMap[String, Z],
+                         val symbolIds: HashMap[String, Z],
+                         val terminals: HashSet[String]) {
 
   @pure def ruleOfNode(name: String): Option[RuleInfo] = {
-    if (ops.StringOps(name).startsWith("rule")) {
-      return rules.get(ops.StringOps(name).substring(4, name.size))
+    nodeIndex.get(name) match {
+      case Some(k) => return Some(ruleList(k))
+      case _ => return None()
     }
-    return None()
   }
 }
 
@@ -104,29 +112,52 @@ object Language {
         }
       }
     }
+    val names: ISZ[String] = all.keys
+    var ruleIndex = HashMap.empty[String, Z]
+    var nodeIndex = HashMap.empty[String, Z]
     var terminals = HashSet.empty[String]
-    var rules = HashMap.empty[String, RuleInfo]
-    for (r <- all.values) {
-      if (r.kind == RuleKind.Terminal) {
-        terminals = terminals + r.name
+    for (k <- names.indices) {
+      ruleIndex = ruleIndex + names(k) ~> k
+      nodeIndex = nodeIndex + s"rule${names(k)}" ~> k
+      if (all.get(names(k)).get.kind == RuleKind.Terminal) {
+        terminals = terminals + names(k)
       }
-      val ret: String = r.returnsOpt match {
-        case Some(t) => stripPackage(t)
-        case _ => r.name
-      }
-      val a: Automaton =
-        if ((r.kind == RuleKind.Parser && !dt.contains(r.name)) || r.kind == RuleKind.Fragment) NfaBuilder.build(r.body, all, dt)
-        else Automaton(0, 0, ISZ(), ISZ())
-      rules = rules + r.name ~> RuleInfo(r, dt.contains(r.name), ret, a)
     }
-    return Language(rules, terminals)
+    val automata: ISZ[Automaton] = for (n <- names) yield automatonOf(all.get(n).get, all, dt, ruleIndex)
+    var symbolIds = HashMap.empty[String, Z]
+    for (a <- automata; es <- a.syms; e <- es if !symbolIds.contains(e.symbol)) {
+      symbolIds = symbolIds + e.symbol ~> symbolIds.size
+    }
+    val ruleList: ISZ[RuleInfo] = for (k <- names.indices) yield
+      RuleInfo(all.get(names(k)).get, dt.contains(names(k)), returnClassOf(all.get(names(k)).get), automata(k),
+        Dfa.build(automata(k), symbolIds))
+    var rules = HashMap.empty[String, RuleInfo]
+    for (r <- ruleList) {
+      rules = rules + r.rule.name ~> r
+    }
+    return Language(rules, ruleList, nodeIndex, symbolIds, terminals)
+  }
+
+  @pure def returnClassOf(r: GRule): String = {
+    r.returnsOpt match {
+      case Some(t) => return stripPackage(t)
+      case _ => return r.name
+    }
+  }
+
+  /** A parser rule's or fragment's automaton (empty for data type, enum and terminal rules). */
+  def automatonOf(r: GRule, all: HashMap[String, GRule], dt: HashSet[String], ruleIndex: HashMap[String, Z]): Automaton = {
+    if ((r.kind == RuleKind.Parser && !dt.contains(r.name)) || r.kind == RuleKind.Fragment) {
+      return NfaBuilder.build(r.body, all, dt, ruleIndex)
+    }
+    return Automaton(0, 0, ISZ(), ISZ())
   }
 }
 
 object NfaBuilder {
 
-  def build(body: GElem, rules: HashMap[String, GRule], dt: HashSet[String]): Automaton = {
-    val b = NfaBuilder(rules, dt, MSZ(), MSZ())
+  def build(body: GElem, rules: HashMap[String, GRule], dt: HashSet[String], ruleIndex: HashMap[String, Z]): Automaton = {
+    val b = NfaBuilder(rules, dt, ruleIndex, MSZ(), MSZ())
     val (s, t) = b.elem(body, None())
     val eps: ISZ[ISZ[EpsEdge]] = b.eps.toIS
     val syms: ISZ[ISZ[SymEdge]] = b.syms.toIS
@@ -134,8 +165,12 @@ object NfaBuilder {
   }
 }
 
-@record class NfaBuilder(val rules: HashMap[String, GRule], val dt: HashSet[String], var eps: MSZ[ISZ[EpsEdge]],
-                         var syms: MSZ[ISZ[SymEdge]]) {
+@record class NfaBuilder(val rules: HashMap[String, GRule], val dt: HashSet[String], val ruleIndex: HashMap[String, Z],
+                         var eps: MSZ[ISZ[EpsEdge]], var syms: MSZ[ISZ[SymEdge]]) {
+
+  @pure def index(rule: String): Z = {
+    return ruleIndex.get(rule).getOrElse(-1)
+  }
 
   def newState(): Z = {
     eps = eps :+ ISZ()
@@ -184,13 +219,13 @@ object NfaBuilder {
       case e: GElem.Action =>
         val s = newState()
         val t = newState()
-        epsEdge(s, t, Some(e))
+        epsEdge(s, t, Some(e(typ = Language.stripPackage(e.typ))))
         return (s, t)
       case e: GElem.Assign => return elem(e.terminal, Some((e.feature, e.op)))
       case e: GElem.Keyword =>
         val reading: Reading = ctx match {
-          case Some((f, op)) => Reading(ReadingKind.Assign, f, op, "", "")
-          case _ => Reading(ReadingKind.Skip, "", "", "", "")
+          case Some((f, op)) => Reading(ReadingKind.Assign, f, op, "", "", -1)
+          case _ => Reading(ReadingKind.Skip, "", "", "", "", -1)
         }
         return symEdge(s"'${e.text}'", reading)
       case e: GElem.XRef =>
@@ -198,16 +233,16 @@ object NfaBuilder {
           case Some((cf, cop)) => (cf, cop)
           case _ => halt(s"cross reference [${e.typ}] outside an assignment")
         }
-        return symEdge(symbolOf(e.rule), Reading(ReadingKind.XRef, f, op, e.rule, Language.stripPackage(e.typ)))
+        return symEdge(symbolOf(e.rule), Reading(ReadingKind.XRef, f, op, e.rule, Language.stripPackage(e.typ), index(e.rule)))
       case e: GElem.Call =>
         val reading: Reading = ctx match {
-          case Some((f, op)) => Reading(ReadingKind.Assign, f, op, e.rule, "")
+          case Some((f, op)) => Reading(ReadingKind.Assign, f, op, e.rule, "", index(e.rule))
           case _ =>
             rules.get(e.rule) match {
               case Some(r) =>
-                if (r.kind == RuleKind.Fragment) Reading(ReadingKind.Fragment, "", "", e.rule, "")
-                else if (r.kind == RuleKind.Parser && !dt.contains(e.rule)) Reading(ReadingKind.Call, "", "", e.rule, "")
-                else Reading(ReadingKind.Skip, "", "", e.rule, "")
+                if (r.kind == RuleKind.Fragment) Reading(ReadingKind.Fragment, "", "", e.rule, "", index(e.rule))
+                else if (r.kind == RuleKind.Parser && !dt.contains(e.rule)) Reading(ReadingKind.Call, "", "", e.rule, "", index(e.rule))
+                else Reading(ReadingKind.Skip, "", "", e.rule, "", index(e.rule))
               case _ => halt(s"unknown rule ${e.rule}")
             }
         }
@@ -246,9 +281,263 @@ object Step {
 
 object TreeBuilder {
 
+  /** The text of a tree without hidden tokens, tokens joined as written next to each other. */
+  @pure def text(t: ParseTree): String = {
+    t match {
+      case t: ParseTree.Leaf => return if (t.isHidden) "" else t.text
+      case t: ParseTree.Node => return st"${(for (c <- t.children) yield text(c), "")}".render
+    }
+  }
+
+  /** A tree's span (offset, length): from its first to its last leaf that has a position, as
+    * ParseTree.Node.posOpt has it, without that method's memoization (which locks), or (-1, -1). */
+  @pure def offsetLength(t: ParseTree): (Z, Z) = {
+    firstPos(t) match {
+      case Some(f) =>
+        val l = lastPos(t).get
+        return (f.offset, l.offset + l.length - f.offset)
+      case _ => return (-1, -1)
+    }
+  }
+
+  @pure def firstPos(t: ParseTree): Option[Position] = {
+    t match {
+      case t: ParseTree.Leaf => return t.posOpt
+      case t: ParseTree.Node =>
+        for (c <- t.children) {
+          val p = firstPos(c)
+          if (p.nonEmpty) {
+            return p
+          }
+        }
+        return None()
+    }
+  }
+
+  @pure def lastPos(t: ParseTree): Option[Position] = {
+    t match {
+      case t: ParseTree.Leaf => return t.posOpt
+      case t: ParseTree.Node =>
+        var i = t.children.sizeS32 - s32"1"
+        while (i >= s32"0") {
+          val p = lastPos(t.children.atS32(i))
+          if (p.nonEmpty) {
+            return p
+          }
+          i = i - s32"1"
+        }
+        return None()
+    }
+  }
+
+  /** The path after steps, where a Use step's child is i (the steps of a DFA move use -1 for the child read). */
+  @pure def extend(p: Option[PathNode], steps: ISZ[Step], i: Z): Option[PathNode] = {
+    var r = p
+    for (st <- steps) {
+      st match {
+        case st: Step.Use => r = Some(PathNode(Step.Use(i, st.reading), r))
+        case _ => r = Some(PathNode(st, r))
+      }
+    }
+    return r
+  }
+
+  /** The steps of the path that reads children through the rule's DFA, or the index of the first child that
+    * no path can read (children.size if none accepts at the end). */
+  @pure def read(d: Dfa, symbols: ISZ[Z]): Either[ISZ[Step], Z] = {
+    var paths: ISZ[Option[PathNode]] = for (st <- d.init) yield extend(None(), st, -1)
+    var s: Z = 0
+    for (i <- symbols.indices) {
+      val st = d.states(s)
+      var k: Z = 0
+      while (k < st.symbols.size && st.symbols(k) != symbols(i)) {
+        k = k + 1
+      }
+      if (k == st.symbols.size) {
+        return Either.Right(i)
+      }
+      val tr = st.targets(k)
+      paths = for (m <- tr.moves) yield extend(paths(m.from), m.steps, i)
+      s = tr.target
+    }
+    val acc = d.states(s).accept
+    if (acc < 0) {
+      return Either.Right(symbols.size)
+    }
+    var steps = ISZ[Step]()
+    var p = paths(acc)
+    while (p.nonEmpty) {
+      steps = p.get.step +: steps
+      p = p.get.prevOpt
+    }
+    return Either.Left(steps)
+  }
+}
+
+/** A move of a DFA transition: from an item (an NFA state) of the source state to one of the target state,
+  * with the steps on the way: the child's reading (a Use whose child is -1) and the actions after it. */
+@datatype class Move(val from: Z, val to: Z, val steps: ISZ[Step])
+
+/** A DFA transition: its target state, and a move for each of the target's items, in order. */
+@datatype class DTrans(val target: Z, val moves: ISZ[Move])
+
+/** A DFA state: its items (NFA states), its transitions (symbols(k), the language's id of a child symbol,
+  * to targets(k)), and the index of the accepting item (-1 if none). */
+@datatype class DState(val items: ISZ[Z], val symbols: ISZ[Z], val targets: ISZ[DTrans], val accept: Z)
+
+/** A rule's automaton made deterministic over child symbols: init has the steps (actions) to each item of the
+  * first state. Each item keeps one path, the first to reach it, so that a child is read with one lookup. */
+@datatype class Dfa(val states: ISZ[DState], val init: ISZ[ISZ[Step]])
+
+object Dfa {
+
+  /** The items reached from configs (NFA state, source item, steps) by transitions that read nothing, with
+    * the actions added to the steps; the first path to reach a state wins (configs taken last first). */
+  @pure def closure(a: Automaton, configs: ISZ[(Z, Z, ISZ[Step])]): ISZ[(Z, Z, ISZ[Step])] = {
+    var seen = HashSet.empty[Z]
+    var out = ISZ[(Z, Z, ISZ[Step])]()
+    var stack = configs
+    while (stack.nonEmpty) {
+      val (s, from, steps) = stack(stack.size - 1)
+      stack = ops.ISZOps(stack).dropRight(1)
+      if (!seen.contains(s)) {
+        seen = seen + s
+        out = out :+ ((s, from, steps))
+        for (e <- a.eps(s)) {
+          val ns: ISZ[Step] = e.actionOpt match {
+            case Some(act) => steps :+ Step.Act(act)
+            case _ => steps
+          }
+          stack = stack :+ ((e.to, from, ns))
+        }
+      }
+    }
+    return out
+  }
+
+  @pure def acceptIndex(items: ISZ[Z], accept: Z): Z = {
+    val x = ops.ISZOps(items).indexOf(accept)
+    return if (x < items.size) x else -1
+  }
+
+  /** The subset construction, keeping for each item the first path to it (none for an empty automaton,
+    * which data type rules have). */
+  def build(a: Automaton, symbolIds: HashMap[String, Z]): Dfa = {
+    if (a.eps.isEmpty) {
+      return Dfa(ISZ(), ISZ())
+    }
+    val init = closure(a, ISZ((a.start, -1, ISZ[Step]())))
+    var index = HashMap.empty[ISZ[Z], Z]
+    var items = ISZ[ISZ[Z]]()
+    var transSymbols = ISZ[ISZ[Z]]()
+    var transTargets = ISZ[ISZ[DTrans]]()
+    val first: ISZ[Z] = for (c <- init) yield c._1
+    index = index + first ~> 0
+    items = items :+ first
+    var d: Z = 0
+    while (d < items.size) {
+      val its = items(d)
+      var symbols = ISZ[String]()
+      for (s <- its; e <- a.syms(s) if !ops.ISZOps(symbols).contains(e.symbol)) {
+        symbols = symbols :+ e.symbol
+      }
+      var tsyms = ISZ[Z]()
+      var ttargets = ISZ[DTrans]()
+      for (sym <- symbols) {
+        var next = ISZ[(Z, Z, ISZ[Step])]()
+        for (k <- its.indices; e <- a.syms(its(k)) if e.symbol == sym) {
+          next = next :+ ((e.to, k, ISZ[Step](Step.Use(-1, e.reading))))
+        }
+        val cl = closure(a, next)
+        val target: ISZ[Z] = for (c <- cl) yield c._1
+        val ti: Z = index.get(target) match {
+          case Some(x) => x
+          case _ =>
+            index = index + target ~> items.size
+            items = items :+ target
+            items.size - 1
+        }
+        val moves: ISZ[Move] = for (j <- cl.indices) yield Move(cl(j)._2, j, cl(j)._3)
+        tsyms = tsyms :+ symbolIds.get(sym).get
+        ttargets = ttargets :+ DTrans(ti, moves)
+      }
+      transSymbols = transSymbols :+ tsyms
+      transTargets = transTargets :+ ttargets
+      d = d + 1
+    }
+    val states: ISZ[DState] = for (k <- items.indices) yield
+      DState(items(k), transSymbols(k), transTargets(k), acceptIndex(items(k), a.accept))
+    val initSteps: ISZ[ISZ[Step]] = for (c <- init) yield c._3
+    return Dfa(states, initSteps)
+  }
+}
+
+/** Builds one file's elements from its parse tree into b. */
+@record class TreeBuilder(val lang: Language, val table: ClassTable, val hooks: Hooks, val b: ElementFileBuilder,
+                          val reporter: Reporter, var leafSymbols: MSZ[Z], var nodeSymbols: MSZ[Z],
+                          var nodeRules: MSZ[Z]) {
+
+  // leafSymbols(t) and nodeSymbols(t): 1 + the symbol id of leaves or nodes of ANTLR type t (0: not known yet);
+  // nodeRules(t): 2 + the rule index of nodes of type t (1: not a rule of the language, 0: not known yet)
+
+  @pure def grown(m: MSZ[Z], t: Z): MSZ[Z] = {
+    val r = MSZ.create(t * 2 + 16, 0)
+    for (i <- m.indices) {
+      r(i) = m(i)
+    }
+    return r
+  }
+
+  /** The language's id of a child's symbol (its token or rule name), or -1. */
+  def symbolId(c: ParseTree): Z = {
+    val t = c.tipe.toZ
+    c match {
+      case _: ParseTree.Leaf =>
+        if (0 <= t && t < leafSymbols.size && leafSymbols(t) != 0) {
+          return leafSymbols(t) - 1
+        }
+        val id = lang.symbolIds.get(c.ruleName).getOrElse(-1)
+        if (t >= 0) {
+          if (t >= leafSymbols.size) {
+            leafSymbols = grown(leafSymbols, t)
+          }
+          leafSymbols(t) = id + 1
+        }
+        return id
+      case _ =>
+        if (0 <= t && t < nodeSymbols.size && nodeSymbols(t) != 0) {
+          return nodeSymbols(t) - 1
+        }
+        val id = lang.symbolIds.get(c.ruleName).getOrElse(-1)
+        if (t >= 0) {
+          if (t >= nodeSymbols.size) {
+            nodeSymbols = grown(nodeSymbols, t)
+          }
+          nodeSymbols(t) = id + 1
+        }
+        return id
+    }
+  }
+
+  /** The index of a node's rule in the language, or -1 if the language has no such rule. */
+  def ruleIndexOf(n: ParseTree.Node): Z = {
+    val t = n.tipe.toZ
+    if (0 <= t && t < nodeRules.size && nodeRules(t) != 0) {
+      return nodeRules(t) - 2
+    }
+    val k = lang.nodeIndex.get(n.ruleName).getOrElse(-1)
+    if (t >= 0) {
+      if (t >= nodeRules.size) {
+        nodeRules = grown(nodeRules, t)
+      }
+      nodeRules(t) = k + 2
+    }
+    return k
+  }
+
   /** The non-hidden children of a node, with HAMR's pass-through rules (rules the grammars do not have,
     * with a single node child, such as the temporal expression levels) replaced by what they pass on. */
-  @pure def children(lang: Language, n: ParseTree.Node): ISZ[ParseTree] = {
+  def children(n: ParseTree.Node): ISZ[ParseTree] = {
     var r = ISZ[ParseTree]()
     for (c <- n.children) {
       c match {
@@ -257,7 +546,7 @@ object TreeBuilder {
             r = r :+ c
           }
         case c: ParseTree.Node =>
-          val p = passThrough(lang, c)
+          val p = passThrough(c)
           if (c.ruleName == "ruleBinaryTemporalExpressionReference" && p.ruleName == "ruleEqualityExpression") {
             // HAMR's AndExpression reads the operand after 'and' as BinaryTemporalExpressionReference; without
             // temporal operators, it is the pilot's EqualityExpressionReference (a member holding the operand)
@@ -271,8 +560,8 @@ object TreeBuilder {
     return r
   }
 
-  @pure def passThrough(lang: Language, n: ParseTree.Node): ParseTree = {
-    if (lang.ruleOfNode(n.ruleName).nonEmpty) {
+  def passThrough(n: ParseTree.Node): ParseTree = {
+    if (ruleIndexOf(n) >= 0) {
       return n
     }
     var only: Option[ParseTree.Node] = None()
@@ -287,81 +576,7 @@ object TreeBuilder {
         }
       }
     }
-    return if (count == 1 && only.nonEmpty) passThrough(lang, only.get) else n
-  }
-
-  /** The text of a tree without hidden tokens, tokens joined as written next to each other. */
-  @pure def text(t: ParseTree): String = {
-    t match {
-      case t: ParseTree.Leaf => return if (t.isHidden) "" else t.text
-      case t: ParseTree.Node => return st"${(for (c <- t.children) yield text(c), "")}".render
-    }
-  }
-
-  @pure def offsetLength(t: ParseTree): (Z, Z) = {
-    t.posOpt match {
-      case Some(p) => return (p.offset, p.length)
-      case _ => return (-1, -1)
-    }
-  }
-
-  /** The paths through a rule's automaton from its start, after following transitions that consume
-    * nothing; a path is not extended through a state it has already reached in this closure. */
-  @pure def closure(a: Automaton, configs: ISZ[(Z, Option[PathNode])]): ISZ[(Z, Option[PathNode])] = {
-    var seen = HashSet.empty[Z]
-    var out = ISZ[(Z, Option[PathNode])]()
-    var stack = configs
-    while (stack.nonEmpty) {
-      val (s, p) = stack(stack.size - 1)
-      stack = ops.ISZOps(stack).dropRight(1)
-      if (!seen.contains(s)) {
-        seen = seen + s
-        out = out :+ ((s, p))
-        for (e <- a.eps(s)) {
-          val np: Option[PathNode] = e.actionOpt match {
-            case Some(act) => Some(PathNode(Step.Act(act), p))
-            case _ => p
-          }
-          stack = stack :+ ((e.to, np))
-        }
-      }
-    }
-    return out
-  }
-
-  /** The steps of the path that reads children through the automaton, or the index of the first child
-    * that no path can read (children.size if none accepts at the end). */
-  @pure def read(a: Automaton, symbols: ISZ[String]): Either[ISZ[Step], Z] = {
-    var configs = closure(a, ISZ((a.start, None[PathNode]())))
-    for (i <- symbols.indices) {
-      var next = ISZ[(Z, Option[PathNode])]()
-      for (c <- configs; e <- a.syms(c._1) if e.symbol == symbols(i)) {
-        next = next :+ ((e.to, Some(PathNode(Step.Use(i, e.reading), c._2))))
-      }
-      if (next.isEmpty) {
-        return Either.Right(i)
-      }
-      configs = closure(a, next)
-    }
-    for (c <- configs if c._1 == a.accept) {
-      var steps = ISZ[Step]()
-      var p = c._2
-      while (p.nonEmpty) {
-        steps = p.get.step +: steps
-        p = p.get.prevOpt
-      }
-      return Either.Left(steps)
-    }
-    return Either.Right(symbols.size)
-  }
-}
-
-/** Builds one file's elements from its parse tree into b. */
-@record class TreeBuilder(val lang: Language, val table: ClassTable, val hooks: Hooks, val b: ElementFileBuilder,
-                          val reporter: Reporter) {
-
-  @pure def symbolOf(t: ParseTree): String = {
-    return t.ruleName
+    return if (count == 1 && only.nonEmpty) passThrough(only.get) else n
   }
 
   def error(t: ParseTree, msg: String): Unit = {
@@ -384,12 +599,12 @@ object TreeBuilder {
   def buildRoot(root: ParseTree): Z = {
     root match {
       case root: ParseTree.Node =>
-        for (c <- TreeBuilder.children(lang, root)) {
+        for (c <- children(root)) {
           c match {
             case c: ParseTree.Node =>
-              lang.ruleOfNode(c.ruleName) match {
-                case Some(r) => return buildRule(c, r, -1)
-                case _ =>
+              val k = ruleIndexOf(c)
+              if (k >= 0) {
+                return buildRule(c, lang.ruleList(k), -1)
               }
             case _ =>
           }
@@ -403,15 +618,15 @@ object TreeBuilder {
   /** Builds a rule's node with current as the current element (-1 if none); returns the current element at
     * the end. */
   def buildRule(n: ParseTree.Node, r: RuleInfo, current0: Z): Z = {
-    val children = TreeBuilder.children(lang, n)
-    val symbols: ISZ[String] = for (c <- children) yield symbolOf(c)
-    TreeBuilder.read(r.automaton, symbols) match {
+    val children = this.children(n)
+    val symbols: ISZ[Z] = for (c <- children) yield symbolId(c)
+    TreeBuilder.read(r.dfa, symbols) match {
       case Either.Left(steps) =>
         var current = current0
         for (step <- steps) {
           step match {
             case step: Step.Act =>
-              val e = create(Language.stripPackage(step.action.typ), n)
+              val e = create(step.action.typ, n)
               step.action.featureOpt match {
                 case Some(f) =>
                   if (current >= 0) {
@@ -426,9 +641,9 @@ object TreeBuilder {
         return current
       case Either.Right(i) =>
         if (i < children.size) {
-          error(children(i), s"rule ${r.rule.name} cannot read ${symbols(i)} here (the builder does not support this yet)")
+          error(children(i), s"rule ${r.rule.name} cannot read ${children(i).ruleName} here (the builder does not support this yet)")
         } else {
-          error(n, s"rule ${r.rule.name} cannot end after ${st"${(symbols, " ")}".render}")
+          error(n, s"rule ${r.rule.name} cannot end after ${st"${(for (c <- children) yield c.ruleName, " ")}".render}")
         }
         return current0
     }
@@ -441,7 +656,7 @@ object TreeBuilder {
       case ReadingKind.Skip => return current
       case ReadingKind.Call =>
         child match {
-          case child: ParseTree.Node => return buildRule(child, lang.rules.get(reading.callee).get, -1)
+          case child: ParseTree.Node => return buildRule(child, lang.ruleList(reading.calleeIndex), -1)
           case _ => halt("infeasible")
         }
       case ReadingKind.Fragment =>
@@ -449,7 +664,7 @@ object TreeBuilder {
           current = create(r.returnClass, n)
         }
         child match {
-          case child: ParseTree.Node => return buildRule(child, lang.rules.get(reading.callee).get, current)
+          case child: ParseTree.Node => return buildRule(child, lang.ruleList(reading.calleeIndex), current)
           case _ => halt("infeasible")
         }
       case ReadingKind.XRef =>
@@ -469,7 +684,7 @@ object TreeBuilder {
         }
         child match {
           case child: ParseTree.Node =>
-            val callee = lang.rules.get(reading.callee).get
+            val callee = lang.ruleList(reading.calleeIndex)
             if (callee.rule.kind == RuleKind.Parser && !callee.isDatatype) {
               if (reading.op == "?=") {
                 setValue(current, reading.feature, Value.Bool(T), child)

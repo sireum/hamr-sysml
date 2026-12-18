@@ -775,8 +775,14 @@ are the only features the grammars write that the metamodel does not store.
 - **HAMR's grammar:** its temporal expression levels pass their operand through, and its
   `BinaryTemporalExpressionReference` is read as the pilot's `EqualityExpressionReference`. Temporal
   operators and GUMBO blocks are not built yet.
-- **Speed:** not yet optimized: about 3.5 s for the library, single-threaded, mostly following every path
-  through the automata. Determinizing them in advance is next.
+- **Speed:** the automata are determinized when a language is created (subset construction; each DFA
+  item keeps the first path to it, as the reading did), and child symbols and rules are looked up by
+  ANTLR's numeric types. Spans are computed from leaves: `ParseTree.Node.posOpt` is memoized, which takes a
+  lock, and cost a third of the time in parallel. On the library, after warm-up: building 400 ms
+  single-threaded (3.5 s before), 65 ms with the files in parallel; parsing and building together in
+  parallel, 75 ms (the pilot's parser alone, single-threaded: 74 ms). What remains is spread over Slang's
+  general costs (`Z` arithmetic, boxing, sequence copies): reading children 31% (the path, extended for
+  each child), `freeze` 18%.
 
 **Elements added after parsing:** the inventory's phase 1, 107 methods (894 lines). This includes what
 the post-processors call while files are loaded, such as `ElementUtil.unescapeString`, which the first

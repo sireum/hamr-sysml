@@ -37,6 +37,29 @@ class BuilderTest extends TestSuite {
     assert(n == Z(93338)) // as many as the pilot's parser makes
   }
 
+  "speed on the standard library (with KERML_BUILD_BENCH set)" in {
+    if (System.getenv("KERML_BUILD_BENCH") != null) {
+      val t0 = System.nanoTime()
+      val langs = (Builder.kerml, Builder.sysml)
+      println(f"languages (grammars read, automata built and determinized): ${(System.nanoTime() - t0) / 1e6}%.0f ms")
+      val files = Os.Path.walk(library, F, F, p => p.ext == String("sysml") || p.ext == String("kerml")).elements.toVector
+      val inputs = files.map(f => (f.toUri, f.read, f.ext == String("sysml")))
+      val trees = inputs.map { case (u, c, s) => Parser.parse(Some(u), c, s, message.Reporter.create).get }
+      def time(f: => Unit): Double = { val t = System.nanoTime(); f; (System.nanoTime() - t) / 1e6 }
+      def median(f: => Unit): Double = { for (_ <- 0 until 10) f; val ms = (0 until 15).map(_ => time(f)).sorted; ms(ms.size / 2) }
+      val parse = median(inputs.foreach { case (u, c, s) => Parser.parse(Some(u), c, s, message.Reporter.create) })
+      val build = median(inputs.indices.foreach(i => Builder.build(inputs(i)._1, trees(i), inputs(i)._3, message.Reporter.create)))
+      val buildPar = median(java.util.stream.IntStream.range(0, inputs.size).parallel().forEach(i =>
+        Builder.build(inputs(i)._1, trees(i), inputs(i)._3, message.Reporter.create)))
+      val both = median(java.util.stream.IntStream.range(0, inputs.size).parallel().forEach { i =>
+        val (u, c, s) = inputs(i)
+        Builder.build(u, Parser.parse(Some(u), c, s, message.Reporter.create).get, s, message.Reporter.create)
+      })
+      println(f"${inputs.size} files, median of 15 after warm-up: parse $parse%.0f ms; build $build%.0f ms; build in parallel $buildPar%.0f ms; parse and build in parallel $both%.0f ms")
+      assert(langs._1.rules.size > 0)
+    }
+  }
+
   "an operand is a parameter: membership, feature with direction in, feature value" in {
     val f = build("package P { attribute q = x + y; }")
     val op = all(f, Cls.OperatorExpression)
