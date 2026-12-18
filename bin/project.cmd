@@ -90,7 +90,29 @@ val sysmlKermlSharedJvm = moduleSharedJvmPub(
   )
 )
 
+// What is ported or generated from the SysML v2 pilot implementation, under its license (EPL-2.0; see
+// pilot/license.md and doc/SysmlResolver-design.md, D9). Everything else stays BSD-2.
+val pilot = "pilot"
+
+val sysmlPilotSharedJvm = moduleSharedJvmPub(
+  baseId = s"$hamr-$sysml-$pilot",
+  baseDir = homeDir / pilot,
+  sharedDeps = ISZ(sysmlKermlSharedJvm._1.id),
+  sharedIvyDeps = ISZ(),
+  jvmDeps = ISZ(sysmlKermlSharedJvm._2.id),
+  jvmIvyDeps = ISZ(),
+  pubOpt = pub(
+    desc = "Sireum HAMR KerML/SysML Front End: parts ported from the SysML v2 Pilot Implementation",
+    url = "github.com/sireum/hamr-sysml",
+    licenses = ISZ(org.sireum.project.PublishInfo.License(
+      name = "EPL2",
+      url = "https://www.eclipse.org/legal/epl-2.0/",
+      distribution = "repo")),
+    devs = ISZ(jasonBelt)
+  )
+)
+
 val project = Project.empty + sysmlParserSharedJvm._1 + sysmlParserSharedJvm._2 + sysmlStipeShared + sysmlFrontend +
-  sysmlKermlSharedJvm._1 + sysmlKermlSharedJvm._2
+  sysmlKermlSharedJvm._1 + sysmlKermlSharedJvm._2 + sysmlPilotSharedJvm._1 + sysmlPilotSharedJvm._2
 
 projectCli(Os.cliArgs, project)

@@ -124,10 +124,10 @@ jobs:
           # @DoNotDiscover, so the package run above skips it
           bin/sireum proyek test --java -Xss2M -n sireum-proyek --par --sha3 --ignore-runtime \
             --slice hamr-sysml-frontend --classes org.sireum.hamr.sysml.TestFrontEnd_Inspecta .
-          # the new front end (hamr-sysml-kerml), not in the slice above; the root package (not --packages,
+          # the new front end (hamr-sysml-kerml and hamr-sysml-pilot), not in the slices above; the root package (not --packages,
           # which matches one package exactly) takes in its subpackages too
           bin/sireum proyek test --java -Xss2M -n sireum-proyek --par --sha3 --ignore-runtime \
-            --slice hamr-sysml-kerml . org.sireum.hamr.sysml.kerml
+            --slice hamr-sysml-pilot . org.sireum.hamr.sysml
 
       - name: Build, type check and test (Windows)
         if: runner.os == 'Windows'
@@ -150,8 +150,8 @@ jobs:
           call bin\sireum.bat proyek test --java -Xss2M -n sireum-proyek --par --sha3 --ignore-runtime --slice hamr-sysml-frontend --packages org.sireum.hamr.sysml . || goto :error
           rem @DoNotDiscover, so the package run above skips it
           call bin\sireum.bat proyek test --java -Xss2M -n sireum-proyek --par --sha3 --ignore-runtime --slice hamr-sysml-frontend --classes org.sireum.hamr.sysml.TestFrontEnd_Inspecta . || goto :error
-          rem the new front end (hamr-sysml-kerml), not in the slice above
-          call bin\sireum.bat proyek test --java -Xss2M -n sireum-proyek --par --sha3 --ignore-runtime --slice hamr-sysml-kerml . org.sireum.hamr.sysml.kerml || goto :error
+          rem the new front end (hamr-sysml-kerml and hamr-sysml-pilot), not in the slice above
+          call bin\sireum.bat proyek test --java -Xss2M -n sireum-proyek --par --sha3 --ignore-runtime --slice hamr-sysml-pilot . org.sireum.hamr.sysml || goto :error
           goto :EOF
           :error
           exit /b 1

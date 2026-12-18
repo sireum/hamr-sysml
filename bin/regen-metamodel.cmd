@@ -1,0 +1,457 @@
+::/*#! 2> /dev/null                                 #
+@ 2>/dev/null # 2>nul & echo off & goto BOF         #
+if [ -z ${SIREUM_HOME} ]; then                      #
+  echo "Please set SIREUM_HOME env var"             #
+  exit -1                                           #
+fi                                                  #
+exec ${SIREUM_HOME}/bin/sireum slang run "$0" "$@"  #
+:BOF
+setlocal
+if not defined SIREUM_HOME (
+  echo Please set SIREUM_HOME env var
+  exit /B -1
+)
+%SIREUM_HOME%\bin\sireum.bat slang run "%0" %*
+exit /B %errorlevel%
+::!#*/
+// #Sireum
+
+// Generates hamr-sysml-pilot's metamodel tables from the pilot's SysML.ecore, at the release in
+// hamr-sysml-kerml's Pilot.scala: Metamodel.scala (the class table, class and feature ids, enumeration
+// literals) and Accessors.scala (typed accessors for each class's stored features). Classes are numbered
+// so that a class comes after its superclasses (in the ecore's order otherwise), and features by owner,
+// in the ecore's order. Stored features are those neither derived nor transient, without the container
+// references (opposites of containments), which ElementFile keeps as each element's container.
+//
+// usage: bin/regen-metamodel.cmd [SysML.ecore]   (default: downloaded from GitHub at the release)
+
+import org.sireum._
+
+val home: Os.Path = Os.slashDir.up.canon
+val pilotScala: Os.Path = home / "kerml" / "shared" / "src" / "main" / "scala" / "org" / "sireum" / "hamr" / "sysml" /
+  "kerml" / "Pilot.scala"
+val outDir: Os.Path = home / "pilot" / "shared" / "src" / "main" / "scala" / "org" / "sireum" / "hamr" / "sysml" /
+  "pilot" / "metamodel"
+
+def pilotRelease(): String = {
+  val prefix = "val release: String = \""
+  for (line <- pilotScala.readLines) {
+    val l = ops.StringOps(line).trim
+    if (ops.StringOps(l).startsWith(prefix)) {
+      return ops.StringOps(l).substring(prefix.size, l.size - 1)
+    }
+  }
+  halt(s"No release in $pilotScala")
+}
+
+val release: String = pilotRelease()
+
+// ---------------------------------------------------------------- a small XML reader, enough for .ecore files
+
+@datatype class XElem(val name: String, val attrs: ISZ[(String, String)], val children: ISZ[XElem]) {
+  @pure def attr(n: String): Option[String] = {
+    for (a <- attrs if a._1 == n) {
+      return Some(a._2)
+    }
+    return None()
+  }
+
+  @pure def attrOr(n: String, d: String): String = {
+    attr(n) match {
+      case Some(v) => return v
+      case _ => return d
+    }
+  }
+
+  @pure def elems(n: String): ISZ[XElem] = {
+    return for (c <- children if c.name == n) yield c
+  }
+}
+
+@pure def hexValue(s: String): Z = {
+  var v: Z = 0
+  for (c <- conversions.String.toCis(s)) {
+    val d: Z =
+      if ('0' <= c && c <= '9') c.toZ - '0'.toZ
+      else if ('a' <= c && c <= 'f') c.toZ - 'a'.toZ + 10
+      else if ('A' <= c && c <= 'F') c.toZ - 'A'.toZ + 10
+      else halt(s"not a hexadecimal digit: $c")
+    v = v * 16 + d
+  }
+  return v
+}
+
+@record class XmlReader(val cs: ISZ[C], var i: Z) {
+
+  def fail(msg: String): Unit = {
+    halt(s"XML, at offset $i: $msg")
+  }
+
+  @pure def at(s: String): B = {
+    val t = conversions.String.toCis(s)
+    if (i + t.size > cs.size) {
+      return F
+    }
+    for (k <- t.indices if cs(i + k) != t(k)) {
+      return F
+    }
+    return T
+  }
+
+  def skipTo(s: String): Unit = {
+    while (i < cs.size && !at(s)) {
+      i = i + 1
+    }
+    if (i >= cs.size) {
+      fail(s"no $s")
+    }
+    i = i + conversions.String.toCis(s).size
+  }
+
+  def skipSpace(): Unit = {
+    while (i < cs.size && (cs(i) == ' ' || cs(i) == '\n' || cs(i) == '\r' || cs(i) == '\t')) {
+      i = i + 1
+    }
+  }
+
+  /** Skips spaces, comments and processing instructions. */
+  def skipMisc(): Unit = {
+    var more = T
+    while (more) {
+      skipSpace()
+      if (at("<?")) {
+        skipTo("?>")
+      } else if (at("<!--")) {
+        skipTo("-->")
+      } else {
+        more = F
+      }
+    }
+  }
+
+  def name(): String = {
+    val b = i
+    while (i < cs.size && cs(i) != ' ' && cs(i) != '\n' && cs(i) != '\r' && cs(i) != '\t' && cs(i) != '=' &&
+      cs(i) != '>' && cs(i) != '/') {
+      i = i + 1
+    }
+    if (i == b) {
+      fail("name expected")
+    }
+    return conversions.String.fromCis(ops.ISZOps(cs).slice(b, i))
+  }
+
+  def attrValue(): String = {
+    val q = cs(i)
+    if (q != '"' && q != '\'') {
+      fail("quote expected")
+    }
+    i = i + 1
+    var r = ISZ[C]()
+    while (i < cs.size && cs(i) != q) {
+      if (cs(i) == '&') {
+        val b = i
+        while (i < cs.size && cs(i) != ';') {
+          i = i + 1
+        }
+        val ent = conversions.String.fromCis(ops.ISZOps(cs).slice(b + 1, i))
+        if (ent == "lt") {
+          r = r :+ '<'
+        } else if (ent == "gt") {
+          r = r :+ '>'
+        } else if (ent == "amp") {
+          r = r :+ '&'
+        } else if (ent == "quot") {
+          r = r :+ '"'
+        } else if (ent == "apos") {
+          r = r :+ '\''
+        } else if (ops.StringOps(ent).startsWith("#x")) {
+          r = r :+ conversions.U32.toC(U32.fromZ(hexValue(ops.StringOps(ent).substring(2, ent.size))))
+        } else if (ops.StringOps(ent).startsWith("#")) {
+          r = r :+ conversions.U32.toC(U32.fromZ(Z(ops.StringOps(ent).substring(1, ent.size)).get))
+        } else {
+          fail(s"unknown entity &$ent;")
+        }
+      } else {
+        r = r :+ cs(i)
+      }
+      i = i + 1
+    }
+    i = i + 1
+    return conversions.String.fromCis(r)
+  }
+
+  def element(): XElem = {
+    if (!at("<")) {
+      fail("< expected")
+    }
+    i = i + 1
+    val n = name()
+    var attrs = ISZ[(String, String)]()
+    skipSpace()
+    while (!at(">") && !at("/>")) {
+      val an = name()
+      skipSpace()
+      if (!at("=")) {
+        fail("= expected")
+      }
+      i = i + 1
+      skipSpace()
+      attrs = attrs :+ ((an, attrValue()))
+      skipSpace()
+    }
+    if (at("/>")) {
+      i = i + 2
+      return XElem(n, attrs, ISZ())
+    }
+    i = i + 1
+    var children = ISZ[XElem]()
+    var done = F
+    while (!done) {
+      while (i < cs.size && cs(i) != '<') {
+        i = i + 1 // text is not needed
+      }
+      if (at("</")) {
+        skipTo(">")
+        done = T
+      } else if (at("<!--")) {
+        skipTo("-->")
+      } else if (at("<![CDATA[")) {
+        skipTo("]]>")
+      } else {
+        children = children :+ element()
+      }
+    }
+    return XElem(n, attrs, children)
+  }
+
+  def document(): XElem = {
+    skipMisc()
+    return element()
+  }
+}
+
+// ---------------------------------------------------------------- the metamodel
+
+val ecore: String = if (Os.cliArgs.nonEmpty) Os.path(Os.cliArgs(0)).read else {
+  val url = s"https://raw.githubusercontent.com/Systems-Modeling/SysML-v2-Pilot-Implementation/$release/org.omg.sysml/model/SysML.ecore"
+  val f = Os.temp()
+  if (!f.downloadFrom(url)) {
+    halt(s"Could not download $url")
+  }
+  val r = f.read
+  f.remove()
+  r
+}
+
+val doc: XElem = XmlReader(conversions.String.toCis(ecore), 0).document()
+val xsiType: String = "xsi:type"
+val eClasses: ISZ[XElem] = for (c <- doc.elems("eClassifiers") if c.attrOr(xsiType, "") == "ecore:EClass") yield c
+val eEnums: ISZ[XElem] = for (c <- doc.elems("eClassifiers") if c.attrOr(xsiType, "") == "ecore:EEnum") yield c
+
+/** "#//Name" (or "ecore:EClass #//Name") to Name. */
+@pure def refName(s: String): String = {
+  val k = ops.StringOps(s).lastIndexOf('/')
+  return ops.StringOps(s).substring(k + 1, s.size)
+}
+
+@pure def supersOf(c: XElem): ISZ[String] = {
+  c.attr("eSuperTypes") match {
+    case Some(s) => return for (x <- ops.StringOps(s).split((ch: C) => ch == ' ')) yield refName(x)
+    case _ => return ISZ()
+  }
+}
+
+// classes, superclasses first
+def orderClasses(): ISZ[XElem] = {
+  var placed = HashSet.empty[String]
+  var r = ISZ[XElem]()
+  while (r.size < eClasses.size) {
+    val before = r.size
+    for (c <- eClasses) {
+      val n = c.attr("name").get
+      if (!placed.contains(n) && ops.ISZOps(supersOf(c)).forall((s: String) => placed.contains(s))) {
+        placed = placed + n
+        r = r :+ c
+      }
+    }
+    if (r.size == before) {
+      halt("cyclic superclasses")
+    }
+  }
+  return r
+}
+
+val classes: ISZ[XElem] = orderClasses()
+val classNames: ISZ[String] = for (c <- classes) yield c.attr("name").get
+val enumNames: ISZ[String] = for (e <- eEnums) yield e.attr("name").get
+
+@pure def indexOf(names: ISZ[String], n: String): Z = {
+  val k = ops.ISZOps(names).indexOf(n)
+  if (k >= names.size) {
+    halt(s"unknown $n")
+  }
+  return k
+}
+
+@datatype class Feature(val owner: Z, val name: String, val kind: String, val many: B, val typ: Z,
+                        val default: Option[String])
+
+def stored(): ISZ[Feature] = {
+  // the containments, to recognize the container references, which are their opposites
+  var containments = HashSet.empty[String]
+  for (c <- classes; f <- c.elems("eStructuralFeatures") if f.attrOr("containment", "false") == "true") {
+    containments = containments + s"${c.attr("name").get}/${f.attr("name").get}"
+  }
+  var r = ISZ[Feature]()
+  for (k <- classes.indices; f <- classes(k).elems("eStructuralFeatures")) {
+    val name = f.attr("name").get
+    val isRef = f.attrOr(xsiType, "") == "ecore:EReference"
+    val opposite: String = f.attr("eOpposite") match {
+      case Some(o) => ops.StringOps(o).substring(3, o.size) // "#//Class/feature"
+      case _ => ""
+    }
+    if (f.attrOr("derived", "false") != "true" && f.attrOr("transient", "false") != "true" &&
+      !(isRef && containments.contains(opposite))) {
+      val t = refName(f.attr("eType").get)
+      val (kind, typ): (String, Z) =
+        if (isRef) (if (f.attrOr("containment", "false") == "true") "Containment" else "Ref", indexOf(classNames, t))
+        else if (t == "EString") ("Str", -1)
+        else if (t == "EBoolean") ("Bool", -1)
+        else if (t == "EInt") ("Int", -1)
+        else if (t == "EDouble") ("Real", -1)
+        else ("Enum", indexOf(enumNames, t))
+      r = r :+ Feature(k, name, kind, f.attrOr("upperBound", "1") == "-1", typ, f.attr("defaultValueLiteral"))
+    }
+  }
+  return r
+}
+
+val features: ISZ[Feature] = stored()
+
+// ---------------------------------------------------------------- output
+
+// names that are reserved in Slang or Scala
+val reserved: ISZ[String] = ISZ("Contract", "Deduce", "Invariant", "In", "At", "Old", "Idx", "Res", "All", "Exists",
+  "T", "F", "assert", "assume", "print", "println", "eprint", "eprintln", "halt", "native", "apply", "unapply",
+  "unapplySeq", "type", "val", "var", "def", "class", "object", "trait", "import", "package", "match", "case", "if",
+  "else", "while", "for", "do", "yield", "return", "new", "this", "super", "with", "extends", "override", "lazy",
+  "implicit", "private", "protected", "sealed", "final", "abstract", "throw", "try", "catch", "finally", "null",
+  "true", "false", "macro", "forSome", "then", "enum", "given", "export")
+
+/** A Slang identifier for a class (its id in Cls, its accessor object). */
+@pure def className(n: String): String = {
+  return if (ops.ISZOps(reserved).contains(n)) s"${n}Class" else n
+}
+
+/** A Slang identifier for a feature's accessor. */
+@pure def accessorName(n: String): String = {
+  return if (n == "type") "typ" else if (ops.ISZOps(reserved).contains(n)) s"${n}Feature" else n
+}
+
+@pure def upper(n: String): String = {
+  return ops.StringOps(n).toUpper
+}
+
+@pure def quote(s: String): ST = {
+  return st"\"${ops.StringOps(s).escapeST}\""
+}
+
+val header: ST =
+  st"""// #Sireum
+      |// Generated by hamr-sysml's bin/regen-metamodel.cmd from org.omg.sysml/model/SysML.ecore of the SysML v2
+      |// Pilot Implementation, release $release (https://github.com/Systems-Modeling/SysML-v2-Pilot-Implementation),
+      |// which is under the Eclipse Public License 2.0. Changed: the metamodel's classes, stored features and
+      |// enumerations, translated to Slang. This file is under the Eclipse Public License 2.0 (see license.md in
+      |// this module). SPDX-License-Identifier: EPL-2.0
+      |// Do not edit: run bin/regen-metamodel.cmd."""
+
+val classInfos: ISZ[ST] = for (c <- classes) yield
+  st"ClassInfo(${quote(c.attr("name").get)}, ${if (c.attrOr("abstract", "false") == "true" || c.attrOr("interface", "false") == "true") "T" else "F"}, ISZ(${(for (s <- supersOf(c)) yield indexOf(classNames, s).string, ", ")}))"
+val featureInfos: ISZ[ST] = for (f <- features) yield
+  st"FeatureInfo(${quote(f.name)}, ${f.owner}, FeatureKind.${f.kind}, ${if (f.many) "T" else "F"}, ${f.typ}, ${f.default match { case Some(d) => st"Some(${quote(d)})"; case _ => st"None()" }})"
+val enumInfos: ISZ[ST] = for (e <- eEnums) yield
+  st"EnumInfo(${quote(e.attr("name").get)}, ISZ(${(for (l <- e.elems("eLiterals")) yield quote(l.attr("name").get), ", ")}))"
+
+val metamodel: ST =
+  st"""$header
+      |package org.sireum.hamr.sysml.pilot.metamodel
+      |
+      |import org.sireum._
+      |import org.sireum.hamr.sysml.kerml.model._
+      |
+      |/** The SysML v2 metamodel's classes, stored features and enumerations (release $release). */
+      |object Metamodel {
+      |
+      |  val release: String = "$release"
+      |
+      |  val table: ClassTable = ClassTable.create(
+      |    ISZ(
+      |      ${(classInfos, ",\n")}
+      |    ),
+      |    ISZ(
+      |      ${(featureInfos, ",\n")}
+      |    ),
+      |    ISZ(
+      |      ${(enumInfos, ",\n")}
+      |    ))
+      |}
+      |
+      |/** Class indices (a class whose name is reserved in Slang gets "Class" after it, as InvariantClass). */
+      |object Cls {
+      |  ${(for (k <- classNames.indices) yield st"val ${className(classNames(k))}: Z = $k", "\n")}
+      |}
+      |
+      |/** Feature indices, as Owner_feature. */
+      |object Feat {
+      |  ${(for (k <- features.indices) yield st"val ${classNames(features(k).owner)}_${features(k).name}: Z = $k", "\n")}
+      |}
+      |
+      |${(for (e <- eEnums) yield
+          st"""/** The literals of ${e.attr("name").get}, as their indices. */
+              |object ${e.attr("name").get} {
+              |  ${(for (k <- e.elems("eLiterals").indices) yield st"val ${upper(e.elems("eLiterals")(k).attr("name").get)}: Z = $k", "\n")}
+              |}""", "\n\n")}
+      |"""
+
+@pure def accessor(k: Z): ST = {
+  val f = features(k)
+  val id = st"Feat.${classNames(f.owner)}_${f.name}"
+  val n = accessorName(f.name)
+  val (t, get): (String, String) = f.kind match {
+    case "Str" => if (f.many) ("ISZ[String]", "strs") else ("Option[String]", "str")
+    case "Bool" => ("Option[B]", "bool")
+    case "Int" => ("Option[Z]", "int")
+    case "Real" => ("Option[F64]", "real")
+    case "Enum" => ("Option[Z]", "enumLiteral")
+    case "Ref" => if (f.many) ("ISZ[Ref]", "refsOf") else ("Option[Ref]", "ref")
+    case _ => ("ISZ[Z]", "childrenOf")
+  }
+  if ((f.kind == "Bool" || f.kind == "Int" || f.kind == "Real" || f.kind == "Enum") && f.many) {
+    halt(s"many-valued ${f.kind} feature ${f.name}")
+  }
+  return st"@pure def $n(file: ElementFile, e: Z): $t = { return file.$get(e, $id) }"
+}
+
+val owners: ISZ[Z] = for (k <- classes.indices if ops.ISZOps(features).exists((f: Feature) => f.owner == k)) yield k
+
+val accessors: ST =
+  st"""$header
+      |package org.sireum.hamr.sysml.pilot.metamodel
+      |
+      |import org.sireum._
+      |import org.sireum.hamr.sysml.kerml.model._
+      |
+      |// Typed accessors for each class's own stored features: Class.feature(file, e). A value or reference is
+      |// what the source wrote, without defaults; a containment gives the children, in order.
+      |
+      |${(for (c <- owners) yield
+          st"""object ${className(classNames(c))} {
+              |  ${(for (k <- features.indices if features(k).owner == c) yield accessor(k), "\n")}
+              |}""", "\n\n")}
+      |"""
+
+outDir.mkdirAll()
+(outDir / "Metamodel.scala").writeOver(metamodel.render)
+(outDir / "Accessors.scala").writeOver(accessors.render)
+println(s"Release $release: ${classes.size} classes, ${features.size} stored features, ${eEnums.size} enumerations; wrote $outDir")
