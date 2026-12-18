@@ -133,17 +133,13 @@ abstract class TestFrontEnd extends TestSuite {
           val resultAirContent = irJSON.fromAadl(relativizedModel, F)
 
           {
-            // the JSON writes '/' as "\/", so undo that before looking for a path (with Java's replace:
-            // ops.StringOps.replaceAllLiterally is quadratic, and an AIR file can be megabytes)
-            val jsonOps = ops.StringOps(String(resultAirContent.value.replace("\\/", "/")))
-            for (sp <- allSourcePaths) {
-              var prefix = sp.toUri
-              if (ops.StringOps(prefix).endsWith("/")) {
-                prefix = ops.StringOps(prefix).substring(0, prefix.size - 1)
-              }
-              assert(!jsonOps.contains(prefix),
-                s"Unscrubbed URI found matching $prefix — a node with Position may be missing from AirPositionRelativizer")
-            }
+            // No position may keep a file URI: one in a source folder means a node with a position is
+            // missing from AirPositionRelativizer, and one outside them (a symbolic link's target, another
+            // drive) would make the stored AIR depend on the machine. The JSON writes '/' as "\/".
+            val json = resultAirContent.value
+            val i = json.indexOf("\"file:")
+            if (i >= 0) assert(F, s"Unscrubbed URI ${json.substring(i, Math.min(json.length, i + 120)).replace("\\/", "/")}: " +
+              "a node with a position may be missing from AirPositionRelativizer, or a source file is outside the source folders")
           }
 
           if (generateExpected) {
