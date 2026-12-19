@@ -159,19 +159,10 @@ object Naming {
     return featureNamingFeature(r, f)
   }
 
-  /** Feature_namingFeature: the first feature it redefines (FeatureUtil.getRedefinedFeaturesWithComputedOf: owned
-    * redefinitions, then computed ones). TO DO (phase 2 step 5): computed redefinitions. */
+  /** Feature_namingFeature: the first feature it redefines (FeatureUtil.getRedefinedFeaturesWithComputedOf). */
   def featureNamingFeature(r: Resolver, f: Z): Z = {
-    for (x <- Derived.ownedRelationships(r, f) if Derived.isA(r, x, Cls.Redefinition)) {
-      // owned redefinitions: those whose redefining feature is f (Feature_ownedRedefinition)
-      if (r.refValue(x, Feat.Redefinition_redefiningFeature) == f) {
-        val redefined = r.refValue(x, Feat.Redefinition_redefinedFeature)
-        if (redefined >= 0) {
-          return redefined
-        }
-      }
-    }
-    return -1
+    val rs = Redefinitions.redefinedFeaturesWithComputed(r, f)
+    return if (rs.isEmpty) -1 else rs(0)
   }
 
   /** Feature_ownedReferenceSubsetting: the first owned subsetting that is a reference subsetting. */

@@ -18,8 +18,10 @@
  * @license EPL-2.0 <http://spdx.org/licenses/EPL-2.0>
  *
  * Translated to Slang and changed from the SysML v2 Pilot Implementation, release 2026-10, by HAMR's
- * KerML/SysML front end: FeatureUtil.getLastChainingFeatureOf and Feature_chainingFeature
- * (org.omg.sysml.logic/.../util, delegate, (c) Model Driven Solutions, Inc.), and Package_filterCondition.
+ * KerML/SysML front end: FeatureUtil.getLastChainingFeatureOf, getRedefinedFeaturesWithComputedOf,
+ * getAllRedefinedFeaturesOf, addAllRedefinedFeaturesTo, TypeUtil.getFeaturesRedefinedBy, FeatureAdapter's redefinition
+ * methods, Feature_chainingFeature, Feature_ownedRedefinition, Type_ownedFeature and Package_filterCondition
+ * (org.omg.sysml.logic/.../util, adapter, delegate, (c) Model Driven Solutions, Inc.).
  * Changed: what later steps of the port supply is not there yet (each marked TO DO).
  *****************************************************************************/
 package org.sireum.hamr.sysml.pilot.resolve
@@ -30,15 +32,49 @@ import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat}
 /** Redefinition and feature chains, as lookup uses them. */
 object Redefinitions {
 
-  /** FeatureUtil.getAllRedefinedFeaturesOf: the feature and those it redefines. TO DO (phase 2 step 4): the
-    * redefined features. */
-  def allRedefinedFeaturesOf(r: Resolver, f: Z): HashSet[Z] = {
-    return HashSet.empty[Z] + f
+  /** FeatureUtil.getRedefinedFeaturesWithComputedOf (FeatureAdapter.getRedefinedFeaturesWithComputed): the features
+    * redefined by the feature's owned redefinitions (resolved; those that do not resolve left out), then its computed
+    * redefinitions. TO DO (phase 2 step 5): computed redefinitions (addComputedRedefinitions). */
+  def redefinedFeaturesWithComputed(r: Resolver, f: Z): ISZ[Z] = {
+    var out = ISZ[Z]()
+    for (x <- Derived.ownedRelationships(r, f) if Derived.isA(r, x, Cls.Redefinition)) {
+      // Feature_ownedRedefinition: those whose redefining feature is f
+      if (r.refValue(x, Feat.Redefinition_redefiningFeature) == f) {
+        val redefined = r.refValue(x, Feat.Redefinition_redefinedFeature)
+        if (redefined >= 0) {
+          out = out :+ redefined
+        }
+      }
+    }
+    return out
   }
 
-  /** TypeUtil.getFeaturesRedefinedBy. TO DO (step 4). */
+  /** FeatureUtil.getAllRedefinedFeaturesOf (FeatureAdapter.getAllRedefinedFeatures): the feature and all those it
+    * redefines, directly or not. (The pilot caches it unless a redefined feature is unresolved.) */
+  def allRedefinedFeaturesOf(r: Resolver, f: Z): HashSet[Z] = {
+    return addAllRedefinedFeaturesTo(r, f, HashSet.empty)
+  }
+
+  /** FeatureAdapter.addAllRedefinedFeaturesTo */
+  def addAllRedefinedFeaturesTo(r: Resolver, f: Z, set0: HashSet[Z]): HashSet[Z] = {
+    var set = set0 + f
+    for (redefined <- redefinedFeaturesWithComputed(r, f) if !set.contains(redefined)) {
+      set = addAllRedefinedFeaturesTo(r, redefined, set)
+    }
+    return set
+  }
+
+  /** TypeUtil.getFeaturesRedefinedBy: the features redefined by the type's owned features, but skip. */
   def featuresRedefinedBy(r: Resolver, typ: Z, skip: Z): ISZ[Z] = {
-    return ISZ()
+    var out = ISZ[Z]()
+    for (m <- Derived.ownedRelationships(r, typ) if Derived.isA(r, m, Cls.FeatureMembership)) {
+      // Type_ownedFeature: the owned member features of the owned feature memberships
+      val rs = Derived.ownedRelatedElements(r, m)
+      if (rs.nonEmpty && Derived.isA(r, rs(0), Cls.Feature) && rs(0) != skip) {
+        out = out ++ redefinedFeaturesWithComputed(r, rs(0))
+      }
+    }
+    return out
   }
 
   /** FeatureUtil.getLastChainingFeatureOf: the chaining feature of the feature's last owned feature chaining
