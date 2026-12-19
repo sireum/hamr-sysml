@@ -405,6 +405,90 @@ def switchOrders(): ISZ[ISZ[Z]] = {
 
 val switchOrder: ISZ[ISZ[Z]] = switchOrders()
 
+// each class's EMF classifier id: its position among the ecore's classes (EMF numbers classes before enumerations)
+val classifierIds: ISZ[Z] = for (n <- classNames) yield indexOf(for (c <- eClasses) yield c.attr("name").get, n)
+
+// the adapters (org.omg.sysml.logic/.../adapter): ElementAdapterFactory's cases (each creates the adapter named after
+// its class), and each adapter class's superclass, as metaclasses (-1 for ElementAdapter's)
+
+val adapterDir: String = "org.omg.sysml.logic/src/main/java/org/omg/sysml/adapter/"
+
+/** The identifier at the start of s (letters, digits, _). */
+@pure def identifierAt(s: String): String = {
+  val cs = conversions.String.toCis(s)
+  var i: Z = 0
+  while (i < cs.size && (('a' <= cs(i) && cs(i) <= 'z') || ('A' <= cs(i) && cs(i) <= 'Z') || ('0' <= cs(i) && cs(i) <= '9') ||
+    cs(i) == '_')) {
+    i = i + 1
+  }
+  return conversions.String.fromCis(ops.ISZOps(cs).slice(0, i))
+}
+
+def adapterCases(): ISZ[Z] = {
+  var r = ISZ[Z]()
+  for (line <- ops.StringOps(pilotFile(st"${adapterDir}ElementAdapterFactory.java".render)).split((c: C) => c == '\n')) {
+    val l = ops.StringOps(line).trim
+    val k = ops.StringOps(l).stringIndexOf("return new ")
+    if (k >= 0) {
+      val name = identifierAt(ops.StringOps(l).substring(k + 11, l.size))
+      r = r :+ indexOf(classNames, ops.StringOps(name).substring(0, name.size - 7)) // without "Adapter"
+    }
+  }
+  return r
+}
+
+val adapterCaseClasses: ISZ[Z] = adapterCases()
+
+def adapterParentsOf(): ISZ[(Z, Z)] = {
+  var done = HashSet.empty[Z]
+  var todo = adapterCaseClasses
+  var r = ISZ[(Z, Z)]()
+  while (todo.nonEmpty) {
+    val c = todo(0)
+    todo = ops.ISZOps(todo).drop(1)
+    if (!done.contains(c)) {
+      done = done + c
+      val name = classNames(c)
+      var parent: Z = -1
+      for (line <- ops.StringOps(pilotFile(st"$adapterDir${name}Adapter.java".render)).split((ch: C) => ch == '\n')) {
+        val prefix = st"public class ${name}Adapter extends ".render
+        val l = ops.StringOps(line).trim
+        if (ops.StringOps(l).startsWith(prefix)) {
+          val sup = identifierAt(ops.StringOps(l).substring(prefix.size, l.size))
+          if (sup != "AdapterImpl") { // ElementAdapter's
+            parent = indexOf(classNames, ops.StringOps(sup).substring(0, sup.size - 7))
+          }
+        }
+      }
+      r = r :+ ((c, parent))
+      if (parent >= 0) {
+        todo = todo :+ parent
+      }
+    }
+  }
+  return r
+}
+
+val adapterParents: ISZ[(Z, Z)] = adapterParentsOf()
+
+// ImplicitGeneralizationMap's entries: (class (of its implementation class), kind, library type's qualified name)
+def implicitGeneralizationsOf(): ISZ[(Z, String, String)] = {
+  var r = ISZ[(Z, String, String)]()
+  val text = pilotFile("org.omg.sysml.logic/src/main/java/org/omg/sysml/util/ImplicitGeneralizationMap.java")
+  for (line <- ops.StringOps(text).split((c: C) => c == '\n')) {
+    val l = ops.StringOps(line).trim
+    if (ops.StringOps(l).startsWith("put(") && ops.StringOps(l).stringIndexOf("Impl.class") >= 0) {
+      val impl = identifierAt(ops.StringOps(l).substring(4, l.size))
+      val parts = ops.StringOps(l).split((c: C) => c == '"')
+      // put(XImpl.class, "kind", "qualified name");
+      r = r :+ ((indexOf(classNames, ops.StringOps(impl).substring(0, impl.size - 4)), parts(1), parts(3)))
+    }
+  }
+  return r
+}
+
+val implicitGeneralizations: ISZ[(Z, String, String)] = implicitGeneralizationsOf()
+
 // ---------------------------------------------------------------- output
 
 // names that are reserved in Slang or Scala
@@ -480,6 +564,23 @@ val metamodel: ST =
       |    * post-processor), in the order it tries them: the class itself, then superclasses. */
       |  val switchOrder: ISZ[ISZ[Z]] = ISZ(
       |    ${(for (o <- switchOrder) yield st"ISZ(${(for (c <- o) yield c.string, ", ")})", ",\n")}
+      |  )
+      |
+      |  /** Each class's EMF classifier id (SysMLPackage), which orders implied general types by kind. */
+      |  val classifierId: ISZ[Z] = ISZ(${(for (i <- classifierIds) yield i.string, ", ")})
+      |
+      |  /** ElementAdapterFactory's cases: the classes whose adapter is created for them (named after the class). */
+      |  val adapterCases: ISZ[Z] = ISZ(${(for (c <- adapterCaseClasses) yield c.string, ", ")})
+      |
+      |  /** Each adapter class (by its metaclass), with its superclass's (-1 for ElementAdapter). */
+      |  val adapterParents: ISZ[(Z, Z)] = ISZ(
+      |    ${(for (p <- adapterParents) yield st"(${p._1}, ${p._2})", ",\n")}
+      |  )
+      |
+      |  /** ImplicitGeneralizationMap: (class, kind, qualified name of the library type), looked up along the class's
+      |    * first superclasses (its implementation class's Java superclasses). */
+      |  val implicitGeneralizations: ISZ[(Z, String, String)] = ISZ(
+      |    ${(for (g <- implicitGeneralizations) yield st"(${g._1}, ${quote(g._2)}, ${quote(g._3)})", ",\n")}
       |  )
       |}
       |
@@ -637,4 +738,4 @@ outDir.mkdirAll()
 (outDir / "Metamodel.scala").writeOver(metamodel.render)
 (outDir / "Accessors.scala").writeOver(accessors.render)
 (outDir / "Grammars.scala").writeOver(grammars.render)
-println(s"Release $release: ${classes.size} classes, ${features.size} stored features, ${eEnums.size} enumerations, ${redefinitions.size} redefinitions, ${grammarFiles.size} grammars; wrote $outDir")
+println(s"Release $release: ${classes.size} classes, ${features.size} stored features, ${eEnums.size} enumerations, ${redefinitions.size} redefinitions, ${adapterCaseClasses.size} adapter cases, ${adapterParents.size} adapter classes, ${implicitGeneralizations.size} implicit generalizations, ${grammarFiles.size} grammars; wrote $outDir")

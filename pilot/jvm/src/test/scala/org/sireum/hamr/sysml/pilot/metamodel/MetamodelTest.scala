@@ -65,6 +65,18 @@ class MetamodelTest extends TestSuite {
     assert(order.indexOf(Cls.Feature) < order.indexOf(Cls.Usage))
   }
 
+  "generated adapter and implied generalization tables, as the pilot's sources have them" in {
+    // EMF's classifier ids: the classes in the ecore's order (Element is the 50th, id 49)
+    assert(Metamodel.classifierId.size == t.classes.size && Metamodel.classifierId(Cls.Element) == Z(49))
+    // ElementAdapterFactory: FeatureAdapter for Feature; the adapter classes' hierarchy
+    assert(Metamodel.adapterCases.size == 118 && Metamodel.adapterCases.elements.contains(Cls.Feature))
+    val parents = Metamodel.adapterParents.elements.toMap
+    assert(parents(Cls.PartUsage) == Cls.ItemUsage && parents(Cls.Feature) == Cls.Type && parents(Cls.Element) == Z(-1))
+    // ImplicitGeneralizationMap: AssociationImpl base Links::Link
+    assert(Metamodel.implicitGeneralizations.size == 232)
+    assert(Metamodel.implicitGeneralizations.elements.contains((Cls.Association, String("base"), String("Links::Link"))))
+  }
+
   "accessors read a file built with the metamodel's ids" in {
     // part def P; part p : P; as the pilot's parser makes it, read through the accessors
     val b = ElementFileBuilder.create("test.sysml")
