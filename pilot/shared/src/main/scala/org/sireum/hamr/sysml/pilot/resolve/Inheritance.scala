@@ -495,9 +495,47 @@ object Inheritance {
     }
   }
 
+  /** addRedefinitions, by the adapter's override: PayloadFeatureAdapter's (the library's Transfer::payload only);
+    * ReferenceUsageAdapter's (a transition's link feature redefines TransitionPerformance::transitionLink, else as a
+    * feature); RenderingUsageAdapter's (as a feature, then a view rendering redefines the library's view
+    * rendering); else FeatureAdapter's. */
+  def addRedefinitions(r: Resolver, f: Z, skip: Z): Unit = {
+    if (Adapters.adapterIs(r, f, Cls.PayloadFeature)) {
+      Implied.addDefaultGeneralTypeNamed(r = r, g = f, kind = Cls.Redefinition,
+        name = Adapters.defaultSupertypeFor(r.md.classOf(f), "payload"))
+      return
+    }
+    if (Adapters.adapterIs(r, f, Cls.ReferenceUsage)) {
+      val t = Derived.owningType(r, f)
+      if (Derived.isA(r, t, Cls.TransitionUsage) && f == transitionLinkFeatureOf(r, t)) {
+        Implied.addDefaultGeneralTypeNamed(r = r, g = f, kind = Cls.Redefinition, name = Some(transitionLinkFeature))
+        return
+      }
+    }
+    featureAddRedefinitions(r, f, skip)
+    if (Adapters.adapterIs(r, f, Cls.RenderingUsage) &&
+      Derived.isA(r, Derived.owningRelationship(r, f), Cls.ViewRenderingMembership)) {
+      Implied.addDefaultGeneralTypeNamed(r = r, g = f, kind = Cls.Redefinition,
+        name = Adapters.defaultSupertypeFor(r.md.classOf(f), "viewRendering"))
+    }
+  }
+
+  /** ReferenceUsageAdapter.TRANSITION_LINK_FEATURE */
+  val transitionLinkFeature: String = "TransitionPerformances::TransitionPerformance::transitionLink"
+
+  /** UsageUtil.getTransitionLinkFeatureOf: the feature of the first owned feature membership that is neither a
+    * transition feature membership nor a parameter membership. */
+  def transitionLinkFeatureOf(r: Resolver, t: Z): Z = {
+    for (m <- Derived.ownedMemberships(r, t) if Derived.isA(r, m, Cls.FeatureMembership) &&
+      !Derived.isA(r, m, Cls.TransitionFeatureMembership) && !Derived.isA(r, m, Cls.ParameterMembership)) {
+      return Derived.ownedMemberFeature(r, m)
+    }
+    return -1
+  }
+
   /** FeatureAdapter.addRedefinitions: the feature at the same index among the relevant features of each general
     * type of the owning type. */
-  def addRedefinitions(r: Resolver, f: Z, skip: Z): Unit = {
+  def featureAddRedefinitions(r: Resolver, f: Z, skip: Z): Unit = {
     val typ = Derived.owningType(r, f)
     if (typ >= 0) {
       val own = relevantFeatures(r, f, typ)

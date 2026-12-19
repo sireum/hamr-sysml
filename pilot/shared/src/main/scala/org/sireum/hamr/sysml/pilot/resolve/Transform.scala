@@ -22,12 +22,14 @@
  * KerML/SysML front end: ElementUtil.transformAll and transform (org.omg.sysml.logic/.../util), the adapters'
  * transform, doTransform and clearCaches (ElementAdapter, NamespaceAdapter, TypeAdapter, FeatureAdapter,
  * UsageAdapter), TypeAdapter.removeUnnecessaryImplicitGeneralTypes and specializesExcludingTarget, and
- * TypeUtil.specializes, each (c) Model Driven Solutions, Inc. (and 2026 Obeo). Changed: an adapter's state is the
- * resolver's.
+ * TypeUtil.specializes, FlowEndAdapter (addFlowEndSubsetting, addFlowFeatureRedefinition, addFlowFeatureDirection),
+ * FeatureAdapter.getRedefinedFeatures and ConnectorUtil.transformConnectorEndsOf, each (c) Model Driven Solutions,
+ * Inc. (and 2026 Obeo). Changed: an adapter's state is the resolver's.
  *****************************************************************************/
 package org.sireum.hamr.sysml.pilot.resolve
 
 import org.sireum._
+import org.sireum.hamr.sysml.kerml.model.Value
 import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat}
 
 object Transform {
@@ -49,7 +51,8 @@ object Transform {
     }
   }
 
-  /** doTransform, by the adapter. FeatureAdapter: featuring type and value connector (TO DO, phase 2 step 5b),
+  /** doTransform, by the adapter. First, FlowEndAdapter's flow end subsetting, flow feature redefinition and
+    * direction; FlowAdapter's and FlowUsageAdapter's connector ends. FeatureAdapter: featuring type and value connector (TO DO, phase 2 step 5b),
     * computed redefinitions forced, then TypeAdapter's (NamespaceAdapter's additional members, ElementAdapter's
     * caches cleared; then the implicit general types computed and the unnecessary ones removed), then the owned
     * cross feature's featuring (TO DO, 5b). ExpressionAdapter's featuring types and result connector (TO DO, 5b)
@@ -57,6 +60,15 @@ object Transform {
     * InvocationExpressionAdapter's self result connector (TO DO, 5b) and result typing, and
     * FeatureChainExpressionAdapter's target redefinition. TO DO (step 5c): the other adapters' doTransform. */
   def doTransform(r: Resolver, g: Z): Unit = {
+    if (Adapters.adapterIs(r, g, Cls.FlowEnd)) {
+      addFlowEndSubsetting(r, g)
+      addFlowFeatureRedefinition(r, g)
+      addFlowFeatureDirection(r, g)
+    }
+    if (Adapters.adapterIs(r, g, Cls.Flow) || Adapters.adapterIs(r, g, Cls.FlowUsage)) {
+      // TO DO (phase 2 step 5b): FlowUsageAdapter.makeMessageAbstract, after this
+      transformConnectorEndsOf(r, g)
+    }
     val isFeature = Adapters.adapterIs(r, g, Cls.Feature)
     if (isFeature) {
       // forceComputeRedefinitions
@@ -136,6 +148,98 @@ object Transform {
     val referent = Expressions.referentFor(r, expression)
     if (result >= 0 && referent >= 0 && Derived.isA(r, referent, Cls.Feature)) {
       Implied.addImplicitGeneralType(r = r, g = result, kind = Cls.Subsetting, general = referent)
+    }
+  }
+
+  /** FeatureAdapter.getRedefinedFeatures: after the implicit general types are computed, the owned redefinitions'
+    * redefined features, then the implied ones. */
+  def redefinedFeaturesOf(r: Resolver, f: Z): ISZ[Z] = {
+    Implied.computeImplicitGeneralTypes(r, f)
+    var out = ISZ[Z]()
+    for (s <- Derived.ownedSpecializations(r, f) if Derived.isA(r, s, Cls.Redefinition)) {
+      val x = r.refValue(s, Feat.Redefinition_redefinedFeature)
+      if (x >= 0) {
+        out = out :+ x
+      }
+    }
+    return out ++ Implied.implicitGeneralTypesOnly(r, f, Cls.Redefinition)
+  }
+
+  /** FlowEndAdapter.addFlowEndSubsetting: a flow end with no owned subsetting subsets the owner of what its first
+    * owned feature first redefines, if a feature. */
+  def addFlowEndSubsetting(r: Resolver, end: Z): Unit = {
+    if (ops.ISZOps(Derived.ownedSpecializations(r, end)).exists((s: Z) => Derived.isA(r, s, Cls.Subsetting))) {
+      return
+    }
+    val fs = Inheritance.ownedFeatures(r, end)
+    if (fs.nonEmpty) {
+      val redefined = redefinedFeaturesOf(r, fs(0))
+      if (redefined.nonEmpty && redefined(0) >= 0) {
+        val owner = Derived.owningType(r, redefined(0))
+        if (Derived.isA(r, owner, Cls.Feature)) {
+          Implied.addImplicitGeneralType(r = r, g = end, kind = Cls.Subsetting, general = owner)
+        }
+      }
+    }
+  }
+
+  /** FlowEndAdapter.addFlowFeatureRedefinition: a flow end that is the first or second end of its owner (a feature)
+    * has its first owned feature redefine the library's source output or target input, and get no more implied
+    * general types. */
+  def addFlowFeatureRedefinition(r: Resolver, end: Z): Unit = {
+    val owner = Derived.owningRelatedElement(r, Derived.owningRelationship(r, end))
+    if (!Derived.isA(r, owner, Cls.Feature)) {
+      return
+    }
+    val fs = Inheritance.ownedFeatures(r, end)
+    if (fs.isEmpty) {
+      return
+    }
+    val ends = Inheritance.endFeatureOf(r, owner)
+    val i: Z = if (ends.nonEmpty && ends(0) == end) 0 else if (ends.size > 1 && ends(1) == end) 1 else -1
+    if (i >= 0) {
+      val general: Z = Adapters.defaultSupertypeFor(r.md.classOf(end), if (i == 0) "sourceOutput" else "targetInput") match {
+        case Some(n) => Implied.libraryType(r, ISZ(n))
+        case _ => -1
+      }
+      Implied.addImplicitGeneralType(r = r, g = fs(0), kind = Cls.Redefinition, general = general)
+      Implied.setState(r, fs(0), Implied.state(r, fs(0))(addAllowed = F))
+    }
+  }
+
+  /** FlowEndAdapter.addFlowFeatureDirection: the first owned feature takes the direction, in the flow end, of what
+    * its first owned redefinition redefines. (The pilot sets a direction that is null; here none is not set.) */
+  def addFlowFeatureDirection(r: Resolver, end: Z): Unit = {
+    val fs = Inheritance.ownedFeatures(r, end)
+    if (fs.isEmpty) {
+      return
+    }
+    for (s <- Derived.ownedSpecializations(r, fs(0)) if Derived.isA(r, s, Cls.Redefinition)) {
+      val redefined = r.refValue(s, Feat.Redefinition_redefinedFeature)
+      if (redefined >= 0) {
+        val d = Expressions.directionOf(r, end, redefined)
+        if (d >= 0) {
+          r.md.setValue(fs(0), Feat.Feature_direction, Value.Enum(d))
+        }
+      }
+      return
+    }
+  }
+
+  /** ConnectorUtil.transformConnectorEndsOf: in a flow owned by a feature, the first owned feature of the second
+    * end, with no owned redefinition, redefines that feature. */
+  def transformConnectorEndsOf(r: Resolver, flow: Z): Unit = {
+    val owner = Derived.owningNamespace(r, flow)
+    if (!Derived.isA(r, owner, Cls.Feature)) {
+      return
+    }
+    val ends = Inheritance.endFeatureOf(r, flow)
+    if (ends.size >= 2) {
+      val fs = Inheritance.ownedFeatures(r, ends(1))
+      if (fs.nonEmpty &&
+        !ops.ISZOps(Derived.ownedSpecializations(r, fs(0))).exists((s: Z) => Derived.isA(r, s, Cls.Redefinition))) {
+        Implied.addImplicitGeneralType(r = r, g = fs(0), kind = Cls.Redefinition, general = owner)
+      }
     }
   }
 

@@ -210,13 +210,13 @@ object Implied {
     return out
   }
 
-  /** computeImplicitGeneralTypes, by the adapter's override: AcceptActionUsageAdapter's only computes its
-    * redefinitions (which adds its default general types first); OperatorExpressionAdapter's adds the operator's
+  /** computeImplicitGeneralTypes, by the adapter's override: AcceptActionUsageAdapter's and FlowEndAdapter's only
+    * compute their redefinitions (an accept action's adds its default general types first); OperatorExpressionAdapter's adds the operator's
     * function; ConstraintUsageAdapter's adds a requirement constraint's kind first, and its checked constraint and
     * performance kinds after; FeatureAdapter computes its redefinitions first. TO DO (step 5c): the overrides of
-    * FlowEnd, SatisfyRequirementUsage, SendActionUsage, TerminateActionUsage and TriggerInvocationExpression. */
+    * SatisfyRequirementUsage, SendActionUsage, TerminateActionUsage and TriggerInvocationExpression. */
   def computeImplicitGeneralTypes(r: Resolver, g: Z): Unit = {
-    if (Adapters.adapterIs(r, g, Cls.AcceptActionUsage)) {
+    if (Adapters.adapterIs(r, g, Cls.AcceptActionUsage) || Adapters.adapterIs(r, g, Cls.FlowEnd)) {
       addComputedRedefinitions(r, g, -1)
       return
     }

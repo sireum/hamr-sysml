@@ -242,11 +242,11 @@ class ResolveCompareTest extends TestSuite {
   }
 
   "the KerML examples' references resolve as in the pilot" in {
-    for (d <- dumps) compare(listing = d / "kerml-resolved.txt", root = pilotDir / "kerml", floor = 3232, genFloor = 2700)
+    for (d <- dumps) compare(listing = d / "kerml-resolved.txt", root = pilotDir / "kerml", floor = 3232, genFloor = 2706)
   }
 
   "the SysML examples' references resolve as in the pilot" in {
-    for (d <- dumps) compare(listing = d / "sysml-resolved.txt", root = pilotDir / "sysml", floor = 16845, genFloor = 24863)
+    for (d <- dumps) compare(listing = d / "sysml-resolved.txt", root = pilotDir / "sysml", floor = 16845, genFloor = 25135)
   }
 
   "HAMR's code generator models' references resolve as in the pilot" in {
@@ -259,6 +259,6 @@ class ResolveCompareTest extends TestSuite {
     for (d <- dumps if (d / "frontend-resolved.txt").exists)
       compare(listing = d / "frontend-resolved.txt",
         root = hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", floor = 24343,
-        genFloor = 30412)
+        genFloor = 30690)
   }
 }
