@@ -485,14 +485,77 @@ object Inheritance {
     return T
   }
 
-  /** FeatureAdapter.addComputedRedefinitions: once (until forced again), the implied redefinitions recomputed. TO
-    * DO (phase 2 step 5c): addFeatureWriteTypes (assignment actions' startingAt and accessed features). */
+  /** FeatureAdapter.addComputedRedefinitions: once (until forced again), the implied redefinitions recomputed: an
+    * assignment action's feature write types, then the redefinitions. */
   def addComputedRedefinitions(r: Resolver, f: Z, skip: Z): Unit = {
     if (isComputeRedefinitions(r, f)) {
       Implied.removeImplicitGeneralType(r, f, Cls.Redefinition)
       Implied.setState(r, f, Implied.state(r, f)(computeRedefinitions = F))
+      addFeatureWriteTypes(r, f)
       addRedefinitions(r, f, skip)
     }
+  }
+
+  /** FeatureAdapter.addFeatureWriteTypes: a starting-at feature redefines the library's startingAt; an accessed
+    * feature redefines the library's accessedFeature and the assignment's referent. */
+  def addFeatureWriteTypes(r: Resolver, f: Z): Unit = {
+    val c = r.md.classOf(f)
+    if (isStartingAtFeature(r, f)) {
+      Implied.addDefaultGeneralTypeNamed(r = r, g = f, kind = Cls.Redefinition,
+        name = Adapters.defaultSupertypeFor(c, "startingAt"))
+    } else if (isAccessedFeature(r, f)) {
+      Implied.addDefaultGeneralTypeNamed(r = r, g = f, kind = Cls.Redefinition,
+        name = Adapters.defaultSupertypeFor(c, "accessedFeature"))
+      val action = ownerOf(r, ownerOf(r, ownerOf(r, f)))
+      val referent = assignmentReferent(r, action)
+      if (referent >= 0) {
+        Implied.addImplicitGeneralType(r = r, g = f, kind = Cls.Redefinition, general = referent)
+      }
+    }
+  }
+
+  /** Element.owner: the owning related element of its owning relationship. */
+  @pure def ownerOf(r: Resolver, g: Z): Z = {
+    return if (g < 0) -1 else Derived.owningRelatedElement(r, Derived.owningRelationship(r, g))
+  }
+
+  /** FeatureAdapter.isStartingAtFeature: owned by a feature that is the first parameter of the assignment action
+    * owning it. */
+  def isStartingAtFeature(r: Resolver, f: Z): B = {
+    val o = Derived.owningType(r, f)
+    if (Derived.isA(r, o, Cls.Feature)) {
+      val action = Derived.owningType(r, o)
+      if (Derived.isA(r, action, Cls.AssignmentActionUsage)) {
+        val ps = directedFeatureOf(r, action)
+        return ps.nonEmpty && ps(0) == o
+      }
+    }
+    return F
+  }
+
+  /** FeatureAdapter.isAccessedFeature: the first owned feature of a starting-at feature. */
+  def isAccessedFeature(r: Resolver, f: Z): B = {
+    val o = Derived.owningType(r, f)
+    if (Derived.isA(r, o, Cls.Feature) && isStartingAtFeature(r, o)) {
+      val fs = ownedFeatures(r, o)
+      return fs.nonEmpty && fs(0) == f
+    }
+    return F
+  }
+
+  /** AssignmentActionUsage.referent: the first member, through a membership that is not a feature membership, that
+    * is a feature but not a metadata feature. */
+  def assignmentReferent(r: Resolver, action: Z): Z = {
+    if (!Derived.isA(r, action, Cls.AssignmentActionUsage)) {
+      return -1
+    }
+    for (m <- Derived.ownedMemberships(r, action) if !Derived.isA(r, m, Cls.FeatureMembership)) {
+      val e = Derived.memberElement(r, m)
+      if (Derived.isA(r, e, Cls.Feature) && !Derived.isA(r, e, Cls.MetadataFeature)) {
+        return e
+      }
+    }
+    return -1
   }
 
   /** addRedefinitions, by the adapter's override: PayloadFeatureAdapter's (the library's Transfer::payload only);

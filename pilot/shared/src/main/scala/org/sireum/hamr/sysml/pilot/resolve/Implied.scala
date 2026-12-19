@@ -210,15 +210,26 @@ object Implied {
     return out
   }
 
-  /** computeImplicitGeneralTypes, by the adapter's override: AcceptActionUsageAdapter's and FlowEndAdapter's only
-    * compute their redefinitions (an accept action's adds its default general types first); OperatorExpressionAdapter's adds the operator's
+  /** computeImplicitGeneralTypes, by the adapter's override: AcceptActionUsageAdapter's, FlowEndAdapter's,
+    * SendActionUsageAdapter's and TerminateActionUsageAdapter's only compute their redefinitions (the actions' add
+    * their default general types first); TriggerInvocationExpressionAdapter's adds its kind's function first; OperatorExpressionAdapter's adds the operator's
     * function; ConstraintUsageAdapter's adds a requirement constraint's kind first, and its checked constraint and
     * performance kinds after; FeatureAdapter computes its redefinitions first. TO DO (step 5c): the overrides of
-    * SatisfyRequirementUsage, SendActionUsage, TerminateActionUsage and TriggerInvocationExpression. */
+    * SatisfyRequirementUsage (a satisfied viewpoint's subsetting, in a view). */
   def computeImplicitGeneralTypes(r: Resolver, g: Z): Unit = {
-    if (Adapters.adapterIs(r, g, Cls.AcceptActionUsage) || Adapters.adapterIs(r, g, Cls.FlowEnd)) {
+    if (Adapters.adapterIs(r, g, Cls.AcceptActionUsage) || Adapters.adapterIs(r, g, Cls.FlowEnd) ||
+      Adapters.adapterIs(r, g, Cls.SendActionUsage) || Adapters.adapterIs(r, g, Cls.TerminateActionUsage)) {
       addComputedRedefinitions(r, g, -1)
       return
+    }
+    if (Adapters.adapterIs(r, g, Cls.TriggerInvocationExpression)) {
+      // TriggerInvocationExpressionAdapter: typed by the library function for its kind (when, at, after), first
+      Inheritance.enumName(ISZ("when", "at", "after"), Inheritance.enumLiteral(r, g, Feat.TriggerInvocationExpression_kind)) match {
+        case Some(kind) =>
+          addDefaultGeneralTypeNamed(r = r, g = g, kind = Cls.FeatureTyping,
+            name = Adapters.defaultSupertypeFor(r.md.classOf(g), kind))
+        case _ =>
+      }
     }
     if (Adapters.adapterIs(r, g, Cls.OperatorExpression)) {
       // OperatorExpressionAdapter: typed by the operator's library function
@@ -401,20 +412,51 @@ object Implied {
     }
   }
 
-  /** getSubactionType, by the adapter's override: StateUsageAdapter's (an exclusive state, or a substate, of a
-    * state definition or usage that is not or is parallel), else ActionUsageAdapter's (an action owned composite
-    * is a subaction, a part owned composite an owned action). */
+  val subactionTypeOverrides: ISZ[Z] = ISZ(Cls.AnalysisCaseUsage, Cls.CalculationUsage, Cls.CaseUsage, Cls.StateUsage,
+    Cls.UseCaseUsage, Cls.VerificationCaseUsage, Cls.ActionUsage)
+
+  /** getSubactionType, by the adapter's override. */
   def subactionType(r: Resolver, g: Z): Option[String] = {
-    if (Adapters.adapterIs(r, g, Cls.StateUsage)) {
-      if (isSubstateUsage(r, g, F)) {
-        return Some("exclusiveState")
-      } else if (isSubstateUsage(r, g, T)) {
-        return Some("substate")
-      }
+    return subactionTypeFrom(r, g, Adapters.adapterClassOf(r.md.classOf(g)))
+  }
+
+  /** getSubactionType as the first override from adapter class from up: a composite owned by a definition or usage
+    * of its own kind is a subAnalysisCase, subcalculation, subcase, subUseCase (an included use case composite or
+    * not: IncludeUseCaseUsageAdapter.isSubUseCase) or subVerificationCase; StateUsageAdapter's: an exclusive state, or a substate, of a state definition or usage
+    * that is not or is parallel; each else as its parent; ActionUsageAdapter's: an action owned composite is a
+    * subaction, a part owned composite an owned action. */
+  def subactionTypeFrom(r: Resolver, g: Z, from: Z): Option[String] = {
+    val a = Adapters.overridingFrom(from, subactionTypeOverrides)
+    val o = Derived.owningType(r, g)
+    val composite = Derived.bool(r, g, Feat.Feature_isComposite)
+    val up = Adapters.parentOf(a)
+    if (a == Cls.AnalysisCaseUsage) {
+      return if (composite && (Derived.isA(r, o, Cls.AnalysisCaseDefinition) || Derived.isA(r, o, Cls.AnalysisCaseUsage)))
+        Some("subAnalysisCase") else subactionTypeFrom(r, g, up)
+    } else if (a == Cls.CalculationUsage) {
+      return if (composite && (Derived.isA(r, o, Cls.CalculationDefinition) || Derived.isA(r, o, Cls.CalculationUsage)))
+        Some("subcalculation") else subactionTypeFrom(r, g, up)
+    } else if (a == Cls.CaseUsage) {
+      return if (composite && (Derived.isA(r, o, Cls.CaseDefinition) || Derived.isA(r, o, Cls.CaseUsage)))
+        Some("subcase") else subactionTypeFrom(r, g, up)
+    } else if (a == Cls.UseCaseUsage) {
+      // isSubUseCase: IncludeUseCaseUsageAdapter's needs no composite
+      val sub = (composite || Adapters.adapterIs(r, g, Cls.IncludeUseCaseUsage)) &&
+        (Derived.isA(r, o, Cls.UseCaseDefinition) || Derived.isA(r, o, Cls.UseCaseUsage))
+      return if (sub) Some("subUseCase") else subactionTypeFrom(r, g, up)
+    } else if (a == Cls.VerificationCaseUsage) {
+      return if (composite && (Derived.isA(r, o, Cls.VerificationCaseDefinition) || Derived.isA(r, o, Cls.VerificationCaseUsage)))
+        Some("subVerificationCase") else subactionTypeFrom(r, g, up)
+    } else if (a == Cls.StateUsage) {
+      return if (isSubstateUsage(r, g, F)) Some("exclusiveState")
+        else if (isSubstateUsage(r, g, T)) Some("substate")
+        else subactionTypeFrom(r, g, up)
+    } else if (a == Cls.ActionUsage) {
+      return if (isActionOwnedComposite(r, g)) Some("subaction")
+        else if (isPartOwnedComposite(r, g)) Some("ownedAction")
+        else None()
     }
-    return if (isActionOwnedComposite(r, g)) Some("subaction")
-      else if (isPartOwnedComposite(r, g)) Some("ownedAction")
-      else None()
+    return None()
   }
 
   /** StateUsage.isSubstateUsage: composite, owned by a state definition or usage whose isParallel is the given one,
@@ -906,11 +948,12 @@ object Implied {
     }
   }
 
-  /** addComputedRedefinitions, by the adapter's override: AcceptActionUsageAdapter's adds its default general types
-    * first; then FeatureAdapter's (Inheritance). */
+  /** addComputedRedefinitions, by the adapter's override: AcceptActionUsageAdapter's, SendActionUsageAdapter's and
+    * TerminateActionUsageAdapter's add their default general types first; then FeatureAdapter's (Inheritance). */
   def addComputedRedefinitions(r: Resolver, f: Z, skip: Z): Unit = {
-    if (Adapters.adapterIs(r, f, Cls.AcceptActionUsage)) {
-      // AcceptActionUsageAdapter: its default general types first
+    if (Adapters.adapterIs(r, f, Cls.AcceptActionUsage) || Adapters.adapterIs(r, f, Cls.SendActionUsage) ||
+      Adapters.adapterIs(r, f, Cls.TerminateActionUsage)) {
+      // AcceptActionUsageAdapter, SendActionUsageAdapter, TerminateActionUsageAdapter: default general types first
       addDefaultGeneralType(r, f)
     }
     Inheritance.addComputedRedefinitions(r, f, skip)
