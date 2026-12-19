@@ -1,0 +1,314 @@
+// #Sireum
+package org.sireum.hamr.sysml.kerml.model
+
+import org.sireum._
+import org.sireum.S32._
+
+object Model {
+
+  /** The model of loaded files, in the order given (the library's first): file k's element i is element
+    * fileStart(k) + i. */
+  @pure def create(files: ISZ[ElementFile]): Model = {
+    var starts = ISZ[Z](0)
+    var refStarts = ISZ[Z](0)
+    for (f <- files) {
+      starts = starts :+ (starts(starts.size - 1) + f.size)
+      refStarts = refStarts :+ (refStarts(refStarts.size - 1) + f.refs.size)
+    }
+    val total = starts(starts.size - 1)
+    return Model(
+      files = files,
+      fileStart = starts,
+      refStart = refStarts,
+      loaded = total,
+      newCls = Buffer.create(),
+      newContainer = Buffer.create(),
+      newContainment = Buffer.create(),
+      newFile = Buffer.create(),
+      edited = Buffer(MSZ.create(total, F), total),
+      childEdits = HashMap.empty,
+      valueEdits = HashMap.empty,
+      refEdits = HashMap.empty)
+  }
+}
+
+/** The elements of a set of loaded files, numbered as one, and the changes made to them after loading.
+  *
+  * Element g < loaded is element g - fileStart(k) of file k; elements created later (by resolution) are numbered
+  * from loaded on, in the order created, and belong to a file (contained in it) or to none (held outside the
+  * model, as the pilot's adapters hold implied elements). Changes to elements (a child inserted, a value set, the
+  * references of a feature set) are kept here, beside the files, which never change; every accessor reads through
+  * them. edited(g) says whether g has any change, so that an unchanged element costs no lookup.
+  *
+  * A reference written in a file is identified by its reference number: refStart(k) plus its index in file k's
+  * refs. A reference set by a change has none. A Ref.Known read through the model has an element number, not a
+  * file index. */
+@record class Model(val files: ISZ[ElementFile],
+                    val fileStart: ISZ[Z],
+                    val refStart: ISZ[Z],
+                    val loaded: Z,
+                    val newCls: Buffer[S32],
+                    val newContainer: Buffer[Z],
+                    val newContainment: Buffer[Z],
+                    val newFile: Buffer[Z],
+                    val edited: Buffer[B],
+                    var childEdits: HashMap[Z, ISZ[Z]],
+                    var valueEdits: HashMap[Z, ISZ[(Z, Value)]],
+                    var refEdits: HashMap[Z, ISZ[(Z, ISZ[Ref])]]) {
+
+  @pure def size: Z = {
+    return loaded + newCls.size
+  }
+
+  /** The file of a loaded element (by binary search), or of a created one (-1 if it is held outside the model). */
+  @pure def fileOf(g: Z): Z = {
+    if (g >= loaded) {
+      return newFile.data(g - loaded)
+    }
+    var lo: Z = 0
+    var hi: Z = files.size - 1
+    while (lo < hi) {
+      val mid = (lo + hi + 1) / 2
+      if (fileStart(mid) <= g) {
+        lo = mid
+      } else {
+        hi = mid - 1
+      }
+    }
+    return lo
+  }
+
+  /** The element number of file k's element i. */
+  @strictpure def element(k: Z, i: Z): Z = fileStart(k) + i
+
+  @pure def classOf(g: Z): Z = {
+    if (g >= loaded) {
+      return newCls.data(g - loaded).toZ
+    }
+    val k = fileOf(g)
+    return files(k).cls(g - fileStart(k)).toZ
+  }
+
+  /** g's container, or -1 (a file's root; an element created and not added to anything). */
+  @pure def containerOf(g: Z): Z = {
+    if (g >= loaded) {
+      return newContainer.data(g - loaded)
+    }
+    val k = fileOf(g)
+    val c = files(k).container(g - fileStart(k)).toZ
+    return if (c < 0) -1 else fileStart(k) + c
+  }
+
+  /** The feature of g's container that contains g, or -1. */
+  @pure def containmentOf(g: Z): Z = {
+    if (g >= loaded) {
+      return newContainment.data(g - loaded)
+    }
+    val k = fileOf(g)
+    return files(k).containment(g - fileStart(k)).toZ
+  }
+
+  /** g's children, all features, in order (grouped by feature). */
+  @pure def children(g: Z): ISZ[Z] = {
+    if (edited.data(g)) {
+      childEdits.get(g) match {
+        case Some(cs) => return cs
+        case _ =>
+      }
+    }
+    if (g >= loaded) {
+      return ISZ()
+    }
+    val k = fileOf(g)
+    val f = files(k)
+    val i = g - fileStart(k)
+    val start = fileStart(k)
+    return for (j <- f.childStart(i).toZ until f.childStart(i + 1).toZ) yield start + f.children(j).toZ
+  }
+
+  /** g's children for a containment feature, in order. */
+  @pure def childrenOf(g: Z, feature: Z): ISZ[Z] = {
+    if (!edited.data(g) && g < loaded) {
+      val k = fileOf(g)
+      val start = fileStart(k)
+      return for (c <- files(k).childrenOf(g - start, feature)) yield start + c
+    }
+    return for (c <- children(g) if containmentOf(c) == feature) yield c
+  }
+
+  /** g's value for a single-valued feature: the one set, else the file's. */
+  @pure def value(g: Z, feature: Z): Option[Value] = {
+    if (edited.data(g)) {
+      valueEdits.get(g) match {
+        case Some(vs) =>
+          for (v <- vs if v._1 == feature) {
+            return Some(v._2)
+          }
+        case _ =>
+      }
+    }
+    if (g >= loaded) {
+      return None()
+    }
+    val k = fileOf(g)
+    return files(k).value(g - fileStart(k), feature)
+  }
+
+  /** g's values for a feature, in order (those set replace the file's). */
+  @pure def valuesOf(g: Z, feature: Z): ISZ[Value] = {
+    if (edited.data(g)) {
+      valueEdits.get(g) match {
+        case Some(vs) =>
+          for (v <- vs if v._1 == feature) {
+            return ISZ(v._2)
+          }
+        case _ =>
+      }
+    }
+    if (g >= loaded) {
+      return ISZ()
+    }
+    val k = fileOf(g)
+    return files(k).valuesOf(g - fileStart(k), feature)
+  }
+
+  /** g's references for a feature, in order: those set, else the file's (a Ref.Known with an element number). */
+  @pure def refsOf(g: Z, feature: Z): ISZ[Ref] = {
+    if (edited.data(g)) {
+      refEdits.get(g) match {
+        case Some(rs) =>
+          for (r <- rs if r._1 == feature) {
+            return r._2
+          }
+        case _ =>
+      }
+    }
+    if (g >= loaded) {
+      return ISZ()
+    }
+    val k = fileOf(g)
+    val start = fileStart(k)
+    return for (r <- files(k).refsOf(g - start, feature)) yield global(r, start)
+  }
+
+  /** The reference numbers of g's references for a feature written in its file, in order; empty if they were set
+    * since (they then have none). */
+  @pure def refNumbers(g: Z, feature: Z): ISZ[Z] = {
+    if (g >= loaded) {
+      return ISZ()
+    }
+    if (edited.data(g)) {
+      refEdits.get(g) match {
+        case Some(rs) =>
+          for (r <- rs if r._1 == feature) {
+            return ISZ()
+          }
+        case _ =>
+      }
+    }
+    val k = fileOf(g)
+    val f = files(k)
+    val i = g - fileStart(k)
+    val s = conversions.Z.toS32(feature)
+    return for (j <- f.refStart(i).toZ until f.refStart(i + 1).toZ if f.refFeature(j) == s) yield refStart(k) + j
+  }
+
+  /** The reference with a reference number, as written (a Ref.Known with an element number). */
+  @pure def ref(n: Z): Ref = {
+    var lo: Z = 0
+    var hi: Z = files.size - 1
+    while (lo < hi) {
+      val mid = (lo + hi + 1) / 2
+      if (refStart(mid) <= n) {
+        lo = mid
+      } else {
+        hi = mid - 1
+      }
+    }
+    return global(files(lo).refs(n - refStart(lo)), fileStart(lo))
+  }
+
+  @pure def global(r: Ref, start: Z): Ref = {
+    r match {
+      case r: Ref.Known => return Ref.Known(start + r.target)
+      case _ => return r
+    }
+  }
+
+  /** g's position in its file, as (offset, length), if it has one (created elements have none). */
+  @pure def position(g: Z): Option[(Z, Z)] = {
+    if (g >= loaded) {
+      return None()
+    }
+    val k = fileOf(g)
+    val i = g - fileStart(k)
+    val off = files(k).offset(i).toZ
+    return if (off < 0) None() else Some((off, files(k).length(i).toZ))
+  }
+
+  // ---------------------------------------------------------------- changes
+
+  /** A new element of a class, belonging to file k (-1: held outside the model), with no container yet. */
+  def newElement(c: Z, k: Z): Z = {
+    val g = size
+    newCls.append(conversions.Z.toS32(c))
+    newContainer.append(-1)
+    newContainment.append(-1)
+    newFile.append(k)
+    edited.append(F)
+    return g
+  }
+
+  /** Adds a created element as a child of parent for a containment feature, at index position among parent's
+    * children for that feature (position = the number of them: last). */
+  def insertChild(parent: Z, feature: Z, position: Z, child: Z): Unit = {
+    if (child < loaded || newContainer.data(child - loaded) >= 0) {
+      halt(s"element $child already has a container")
+    }
+    newContainer.data(child - loaded) = parent
+    newContainment.data(child - loaded) = feature
+    newFile.data(child - loaded) = fileOf(parent) // in the parent's file, or held outside the model with it
+    // the children, grouped by feature: the new one goes before the position-th child of its feature, or after the
+    // last child of its feature and of the features before it
+    val cs = children(parent)
+    var r = ISZ[Z]()
+    var seen: Z = 0
+    var placed = F
+    for (c <- cs) {
+      val f = containmentOf(c)
+      if (!placed && (f > feature || (f == feature && seen == position))) {
+        r = r :+ child
+        placed = T
+      }
+      if (f == feature) {
+        seen = seen + 1
+      }
+      r = r :+ c
+    }
+    if (!placed) {
+      r = r :+ child
+    }
+    childEdits = childEdits + parent ~> r
+    edited.data(parent) = T
+  }
+
+  /** Sets g's value for a single-valued feature. */
+  def setValue(g: Z, feature: Z, v: Value): Unit = {
+    val old: ISZ[(Z, Value)] = valueEdits.get(g) match {
+      case Some(vs) => for (x <- vs if x._1 != feature) yield x
+      case _ => ISZ()
+    }
+    valueEdits = valueEdits + g ~> (old :+ ((feature, v)))
+    edited.data(g) = T
+  }
+
+  /** Sets g's references for a feature (Ref.Known with element numbers). */
+  def setRefs(g: Z, feature: Z, rs: ISZ[Ref]): Unit = {
+    val old: ISZ[(Z, ISZ[Ref])] = refEdits.get(g) match {
+      case Some(x) => for (y <- x if y._1 != feature) yield y
+      case _ => ISZ()
+    }
+    refEdits = refEdits + g ~> (old :+ ((feature, rs)))
+    edited.data(g) = T
+  }
+}
