@@ -34,13 +34,14 @@ object Redefinitions {
 
   /** FeatureUtil.getRedefinedFeaturesWithComputedOf (FeatureAdapter.getRedefinedFeaturesWithComputed): the features
     * redefined by the feature's owned redefinitions (resolved; one that does not resolve is Resolver.Proxy, as the
-    * pilot keeps its proxy; none if there is no redefined feature), then its computed redefinitions. TO DO (phase 2
-    * step 5): computed redefinitions (addComputedRedefinitions). */
+    * pilot keeps its proxy; none if there is no redefined feature), then its computed redefinitions (computed
+    * first: addComputedRedefinitions). */
   def redefinedFeaturesWithComputed(r: Resolver, f: Z): ISZ[Z] = {
     var out = ISZ[Z]()
     if (f < 0) {
       return out
     }
+    Implied.addComputedRedefinitions(r, f, -1)
     for (x <- Derived.ownedRelationships(r, f) if Derived.isA(r, x, Cls.Redefinition)) {
       // Feature_ownedRedefinition: those whose redefining feature is f
       if (r.refValue(x, Feat.Redefinition_redefiningFeature) == f) {
@@ -50,7 +51,7 @@ object Redefinitions {
         }
       }
     }
-    return out
+    return out ++ Implied.implicitGeneralTypesOnly(r, f, Cls.Redefinition)
   }
 
   /** FeatureUtil.getAllRedefinedFeaturesOf (FeatureAdapter.getAllRedefinedFeatures): the feature and all those it

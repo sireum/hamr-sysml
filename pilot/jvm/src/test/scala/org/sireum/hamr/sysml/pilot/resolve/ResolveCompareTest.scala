@@ -151,15 +151,15 @@ class ResolveCompareTest extends TestSuite {
   }
 
   "the standard library's references resolve as in the pilot" in {
-    for (d <- dumps) compare(d / "library-resolved.txt", pilotDir / "sysml.library", 31054)
+    for (d <- dumps) compare(d / "library-resolved.txt", pilotDir / "sysml.library", 31061)
   }
 
   "the KerML examples' references resolve as in the pilot" in {
-    for (d <- dumps) compare(d / "kerml-resolved.txt", pilotDir / "kerml", 3211)
+    for (d <- dumps) compare(d / "kerml-resolved.txt", pilotDir / "kerml", 3213)
   }
 
   "the SysML examples' references resolve as in the pilot" in {
-    for (d <- dumps) compare(d / "sysml-resolved.txt", pilotDir / "sysml", 15901)
+    for (d <- dumps) compare(d / "sysml-resolved.txt", pilotDir / "sysml", 15924)
   }
 
   "HAMR's code generator models' references resolve as in the pilot" in {
@@ -169,6 +169,6 @@ class ResolveCompareTest extends TestSuite {
 
   "HAMR's front end models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "frontend-resolved.txt").exists)
-      compare(d / "frontend-resolved.txt", hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", 23378)
+      compare(d / "frontend-resolved.txt", hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", 23403)
   }
 }

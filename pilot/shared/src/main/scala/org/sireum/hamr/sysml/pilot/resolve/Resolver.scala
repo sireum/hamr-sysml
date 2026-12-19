@@ -66,7 +66,8 @@ object Resolver {
     return Resolver(md = md, index = index, refOwner = owners, refFeature = features,
       links = MSZ.create(owners.size, Unresolved), visited = HashSet.empty, cycled = HashSet.empty,
       exports = MSZ.create(md.files.size, None()), effectiveNames = HashMap.empty, effectiveShortNames = HashMap.empty,
-      indexLoaded = indexLoaded, implied = HashMap.empty, qnIndex = None())
+      indexLoaded = indexLoaded, implied = HashMap.empty, qnIndex = None(), nonPrivateCache = HashMap.empty,
+      inheritedCache = HashMap.empty, redefinedByTypeCache = HashMap.empty, featureMembershipCache = HashMap.empty)
   }
 }
 
@@ -87,7 +88,11 @@ object Resolver {
                        var effectiveShortNames: HashMap[Z, String],
                        var indexLoaded: B,
                        var implied: HashMap[Z, ImpliedState],
-                       var qnIndex: Option[HashMap[ISZ[String], Z]]) {
+                       var qnIndex: Option[HashMap[ISZ[String], Z]],
+                       var nonPrivateCache: HashMap[Z, ISZ[Z]],
+                       var inheritedCache: HashMap[Z, ISZ[Z]],
+                       var redefinedByTypeCache: HashMap[Z, ISZ[Z]],
+                       var featureMembershipCache: HashMap[Z, ISZ[Z]]) {
 
   @pure def t: ClassTable = {
     return Metamodel.table

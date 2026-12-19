@@ -338,13 +338,8 @@ object Implied {
     }
   }
 
-  /** FeatureAdapter.addComputedRedefinitions. TO DO (step 5a, with inherited memberships): the computed
-    * redefinitions (addFeatureWriteTypes, addRedefinitions); for now only the flag. */
+  /** FeatureAdapter.addComputedRedefinitions (Inheritance). */
   def addComputedRedefinitions(r: Resolver, f: Z, skip: Z): Unit = {
-    val s = state(r, f)
-    if (s.addAllowed && s.computeRedefinitions) {
-      removeImplicitGeneralType(r, f, Cls.Redefinition)
-      setState(r, f, state(r, f)(computeRedefinitions = F))
-    }
+    Inheritance.addComputedRedefinitions(r, f, skip)
   }
 }

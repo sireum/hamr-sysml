@@ -239,6 +239,37 @@ object Derived {
     return if (isA(r, o, Cls.Feature)) o else -1
   }
 
+  /** The class a membership's owned member feature must have (FeatureMembership_ownedMemberFeature and the
+    * delegates of the features that redefine it, such as ParameterMembership's ownedMemberParameter). */
+  @pure def memberFeatureClass(r: Resolver, membership: Z): Z = {
+    val c = r.md.classOf(membership)
+    if (t.isSubclass(c, Cls.ActorMembership) || t.isSubclass(c, Cls.StakeholderMembership)) {
+      return Cls.PartUsage
+    } else if (t.isSubclass(c, Cls.SubjectMembership)) {
+      return Cls.Usage
+    } else if (t.isSubclass(c, Cls.ObjectiveMembership)) {
+      return Cls.RequirementUsage
+    } else if (t.isSubclass(c, Cls.RequirementConstraintMembership)) {
+      return Cls.ConstraintUsage
+    } else if (t.isSubclass(c, Cls.ResultExpressionMembership)) {
+      return Cls.Expression
+    } else if (t.isSubclass(c, Cls.StateSubactionMembership)) {
+      return Cls.ActionUsage
+    } else if (t.isSubclass(c, Cls.TransitionFeatureMembership)) {
+      return Cls.Step
+    } else if (t.isSubclass(c, Cls.ViewRenderingMembership)) {
+      return Cls.RenderingUsage
+    } else {
+      return Cls.Feature
+    }
+  }
+
+  /** FeatureMembership.ownedMemberFeature: the first owned related element, if of the membership's member class. */
+  @pure def ownedMemberFeature(r: Resolver, membership: Z): Z = {
+    val rs = ownedRelatedElements(r, membership)
+    return if (rs.nonEmpty && isA(r, rs(0), memberFeatureClass(r, membership))) rs(0) else -1
+  }
+
   /** Feature.ownedFeatureChaining */
   @pure def ownedFeatureChainings(r: Resolver, f: Z): ISZ[Z] = {
     return for (x <- ownedRelationships(r, f) if isA(r, x, Cls.FeatureChaining)) yield x
