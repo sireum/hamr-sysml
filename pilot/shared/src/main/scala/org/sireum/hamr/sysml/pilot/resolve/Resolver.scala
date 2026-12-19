@@ -66,7 +66,7 @@ object Resolver {
     return Resolver(md = md, index = index, refOwner = owners, refFeature = features,
       links = MSZ.create(owners.size, Unresolved), visited = HashSet.empty, cycled = HashSet.empty,
       exports = MSZ.create(md.files.size, None()), effectiveNames = HashMap.empty, effectiveShortNames = HashMap.empty,
-      indexLoaded = indexLoaded)
+      indexLoaded = indexLoaded, implied = HashMap.empty, qnIndex = None())
   }
 }
 
@@ -85,7 +85,9 @@ object Resolver {
                        val exports: MSZ[Option[HashMap[String, ISZ[Z]]]],
                        var effectiveNames: HashMap[Z, String],
                        var effectiveShortNames: HashMap[Z, String],
-                       var indexLoaded: B) {
+                       var indexLoaded: B,
+                       var implied: HashMap[Z, ImpliedState],
+                       var qnIndex: Option[HashMap[ISZ[String], Z]]) {
 
   @pure def t: ClassTable = {
     return Metamodel.table
@@ -224,6 +226,38 @@ object Resolver {
         }
       }
     }
+  }
+
+  /** The first exported element with a qualified name (its segments), in the resource set's order, each file's in
+    * containment pre-order (what KerMLLibraryProvider finds among the exported objects); -1 if none. */
+  def exportedElement(segments: ISZ[String]): Z = {
+    if (qnIndex.isEmpty) {
+      var m = HashMap.empty[ISZ[String], Z]
+      for (k <- md.files.indices) {
+        val f = md.files(k)
+        val start = md.fileStart(k)
+        // nearest(i): the qualified name of i or of its nearest named container
+        val nearest = MSZ.create[Option[ISZ[String]]](f.size, None())
+        for (i <- 0 until f.size) {
+          val c = f.containerOf(i)
+          val above: Option[ISZ[String]] = if (c >= 0) nearest(c) else None()
+          Derived.str(this, start + i, org.sireum.hamr.sysml.pilot.metamodel.Feat.Element_declaredName) match {
+            case Some(name) =>
+              val q: ISZ[String] = above match {
+                case Some(a) => a :+ name
+                case _ => ISZ(name)
+              }
+              nearest(i) = Some(q)
+              if (!m.contains(q)) {
+                m = m + q ~> (start + i)
+              }
+            case _ => nearest(i) = above
+          }
+        }
+      }
+      qnIndex = Some(m)
+    }
+    return qnIndex.get.get(segments).getOrElse(-1)
   }
 
   /** The exported elements of file k with a one-segment qualified name, by name, in containment pre-order (what

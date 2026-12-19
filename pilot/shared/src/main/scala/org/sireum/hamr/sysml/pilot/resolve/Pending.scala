@@ -100,9 +100,9 @@ object Transformations {
   def addAdditionalMembersTo(r: Resolver, ns: Z): Unit = {
   }
 
-  /** TypeUtil.getImplicitGeneralTypesFor. TO DO (step 5). */
+  /** TypeUtil.getImplicitGeneralTypesFor (Implied). */
   def implicitGeneralTypesFor(r: Resolver, typ: Z): ISZ[Z] = {
-    return ISZ()
+    return Implied.implicitGeneralTypes(r, typ)
   }
 }
 
