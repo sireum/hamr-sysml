@@ -42,6 +42,19 @@ class LoaderTest extends TestSuite {
     assert(moved(0).fileOpt.get(uri = inputs(0).uri) == first(0).fileOpt.get && cache.size == Z(94))
   }
 
+  "the same content twice in one call is loaded once; with errors, once per URI" in {
+    val cache = FileCache.empty
+    val good = Input("file:///a.sysml", "package Q { part q; }", T)
+    val bad = Input("file:///bad1.sysml", "package P { part p : ; }", T)
+    val r = Loader.loadAll(cache, ISZ(good, good(uri = "file:///b.sysml"), bad, bad(uri = "file:///bad2.sysml")), cores)
+    assert(r(0).fileOpt.get.uri == String("file:///a.sysml") && r(1).fileOpt.get.uri == String("file:///b.sysml"))
+    assert(r(1).fileOpt.get(uri = "file:///a.sysml") == r(0).fileOpt.get && cache.size == Z(1))
+    // each error message names its own file
+    assert(r(2).messages.nonEmpty && r(3).messages.nonEmpty)
+    assert(r(2).messages(0).fileUriOpt == Some(String("file:///bad1.sysml")))
+    assert(r(3).messages(0).fileUriOpt == Some(String("file:///bad2.sysml")))
+  }
+
   "a file with errors is reported, and not cached" in {
     val cache = FileCache.empty
     val bad = Input("file:///bad.sysml", "package P { part p : ; }", T)

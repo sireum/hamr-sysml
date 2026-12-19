@@ -30,16 +30,26 @@ object Loader {
     }
   }
 
-  /** Loads files, in the order given: those whose content the cache has from it, the others in parallel (on
-    * cores cores at most, the largest first), which the cache then keeps if they loaded without any message. */
+  /** Loads files, in the order given: those whose content the cache has from it; the others in parallel (on
+    * cores cores at most, the largest first), each content once, which the cache then keeps if it loaded without
+    * any message. A content that gave messages is loaded again for each of its other URIs, since messages name
+    * their file. */
   def loadAll(cache: FileCache, inputs: ISZ[Input], cores: Z): ISZ[Loaded] = {
     val results = MSZ.create[Option[Loaded]](inputs.size, None())
-    var misses = ISZ[Z]()
+    var misses = ISZ[Z]() // the first input of each content the cache does not have
+    var firstOf = HashMap.empty[(B, String), Z]
+    var copies = ISZ[Z]() // inputs whose content is a miss's
     for (i <- inputs.indices) {
       val in = inputs(i)
       cache.get(in.isSysML, in.content, in.uri) match {
         case Some(f) => results(i) = Some(Loaded(Some(f), ISZ()))
-        case _ => misses = misses :+ i
+        case _ =>
+          if (firstOf.contains((in.isSysML, in.content))) {
+            copies = copies :+ i
+          } else {
+            firstOf = firstOf + (in.isSysML, in.content) ~> i
+            misses = misses :+ i
+          }
       }
     }
     // the largest first, so that a few large files do not end up in one task at the end (the time of a file
@@ -52,6 +62,13 @@ object Loader {
       r.fileOpt match {
         case Some(f) if r.messages.isEmpty => cache.put(inputs(i).isSysML, inputs(i).content, f)
         case _ =>
+      }
+    }
+    for (i <- copies) {
+      val in = inputs(i)
+      cache.get(in.isSysML, in.content, in.uri) match {
+        case Some(f) => results(i) = Some(Loaded(Some(f), ISZ()))
+        case _ => results(i) = Some(load(in))
       }
     }
     val r: ISZ[Option[Loaded]] = results.toIS
