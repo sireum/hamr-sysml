@@ -1,0 +1,220 @@
+// #Sireum
+/*****************************************************************************
+ * SysML 2 Pilot Implementation
+ * Copyright (c) 2018 IncQuery Labs Ltd.
+ * Copyright (c) 2018-2026 Model Driven Solutions, Inc.
+ * Copyright (c) 2024 Budapest University of Technology and Economics
+ * Copyright (c) 2026 Obeo
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the Eclipse Public License as published by
+ * the Eclipse Foundation, version 2 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * Eclipse Public License for more details.
+ *
+ * You should have received a copy of the Eclipse Public License
+ * along with this program.  If not, see <https://www.eclipse.org/legal/epl-2.0/>.
+ *
+ * @license EPL-2.0 <http://spdx.org/licenses/EPL-2.0>
+ *
+ * Translated to Slang and changed from the SysML v2 Pilot Implementation, release 2026-10, by HAMR's
+ * KerML/SysML front end: KerMLResourceValidator.resolveProxies (org.omg.kerml.xtext/.../validation), with how
+ * Xtext's LazyLinkingResource and LinkingService resolve a proxy and EcoreUtil2.resolveLazyCrossReferences visits
+ * the references (Eclipse Xtext, Eclipse Public License 2.0). Changed: link states in arrays instead of proxies and
+ * unresolvable URI fragments; a cyclic resolution of a reference is not unwound by an exception (see link).
+ *****************************************************************************/
+package org.sireum.hamr.sysml.pilot.resolve
+
+import org.sireum._
+import org.sireum.hamr.sysml.kerml.model.{ClassTable, Model, Ref}
+import org.sireum.hamr.sysml.pilot.metamodel.Metamodel
+
+object Resolver {
+
+  /** A reference not resolved yet (a proxy). */
+  val Unresolved: Z = -1
+  /** A reference that could not be resolved (an unresolvable URI fragment), until the failures of its file are
+    * cleared. */
+  val Failed: Z = -2
+  /** A reference being resolved. */
+  val Resolving: Z = -3
+
+  @pure def create(md: Model, index: Option[LibraryIndex]): Resolver = {
+    var owners = ISZ[Z]()
+    var features = ISZ[Z]()
+    for (k <- md.files.indices) {
+      val f = md.files(k)
+      val owner = MSZ.create(f.refs.size, 0)
+      for (e <- 0 until f.size; j <- f.refStart(e).toZ until f.refStart(e + 1).toZ) {
+        owner(j) = md.fileStart(k) + e
+      }
+      val ownerIS: ISZ[Z] = owner.toIS
+      val featureIS: ISZ[Z] = for (x <- f.refFeature) yield x.toZ
+      owners = owners ++ ownerIS
+      features = features ++ featureIS
+    }
+    return Resolver(md = md, index = index, refOwner = owners, refFeature = features,
+      links = MSZ.create(owners.size, Unresolved), visited = HashSet.empty, cycled = HashSet.empty,
+      exports = MSZ.create(md.files.size, None()))
+  }
+}
+
+/** Resolution of a set of loaded files: each written reference's link state (links, by reference number:
+  * Unresolved, Failed, Resolving, or the element it resolved to), the scope provider's set of visited elements
+  * (KerMLScopeProvider.visited: memberships, imports, specializations and the like skipped while they are being
+  * resolved), and each file's exported top-level names. */
+@record class Resolver(val md: Model,
+                       val index: Option[LibraryIndex],
+                       val refOwner: ISZ[Z],
+                       val refFeature: ISZ[Z],
+                       val links: MSZ[Z],
+                       var visited: HashSet[Z],
+                       var cycled: HashSet[Z],
+                       val exports: MSZ[Option[HashMap[String, ISZ[Z]]]]) {
+
+  @pure def t: ClassTable = {
+    return Metamodel.table
+  }
+
+  /** The elements g's reference feature refers to, each resolved when read (-1 for one that does not resolve). */
+  def refValues(g: Z, feature: Z): ISZ[Z] = {
+    val sf = t.storedFeature(md.classOf(g), feature)
+    if (sf < 0) {
+      return ISZ()
+    }
+    val rs = md.refsOf(g, sf)
+    if (rs.isEmpty) {
+      return ISZ()
+    }
+    val ns = md.refNumbers(g, sf)
+    var out = ISZ[Z]()
+    for (i <- rs.indices) {
+      rs(i) match {
+        case r: Ref.Known => out = out :+ r.target
+        case _ => out = out :+ (if (i < ns.size) link(ns(i)) else -1)
+      }
+    }
+    return out
+  }
+
+  /** The first element g's reference feature refers to, resolved; -1 if none. */
+  def refValue(g: Z, feature: Z): Z = {
+    val sf = t.storedFeature(md.classOf(g), feature)
+    if (sf < 0) {
+      return -1
+    }
+    val rs = md.refsOf(g, sf)
+    if (rs.isEmpty) {
+      return -1
+    }
+    rs(0) match {
+      case r: Ref.Known => return r.target
+      case _ =>
+        val ns = md.refNumbers(g, sf)
+        return if (ns.isEmpty) -1 else link(ns(0))
+    }
+  }
+
+  /** The target of reference n, resolving it if it is not yet (LazyLinkingResource.getEObject): -1 if it does not
+    * resolve. A failed reference is not tried again until its file's failures are cleared. A reference read again
+    * while it is being resolved is a cyclic resolution: Xtext then throws, unwinding every search back to that
+    * reference's own resolution, which fails; here the inner read gets nothing, and the outer resolution fails
+    * whatever it finds (the searches in between finish, which the pilot's do not; the pilot meets no cyclic
+    * resolution on the standard library, its examples or HAMR's models). */
+  def link(n: Z): Z = {
+    val s = links(n)
+    if (s >= 0) {
+      return s
+    }
+    if (s == Resolver.Failed) {
+      return -1
+    }
+    if (s == Resolver.Resolving) {
+      cycled = cycled + n
+      return -1
+    }
+    val spelling: String = md.ref(n) match {
+      case r: Ref.Name => r.spelling
+      case r: Ref.Known =>
+        // set in phase 1: never a proxy
+        links(n) = r.target
+        return r.target
+    }
+    links(n) = Resolver.Resolving
+    val g = refOwner(n)
+    val f = refFeature(n)
+    val target = Scopes.linkedObject(this, g, f, spelling)
+    if (cycled.contains(n)) {
+      cycled = cycled - n
+      links(n) = Resolver.Failed
+      return -1
+    }
+    // the linked object must be of the reference's type
+    if (target < 0 || !t.isSubclass(md.classOf(target), t.features(f).typ)) {
+      links(n) = Resolver.Failed
+      return -1
+    }
+    links(n) = target
+    return target
+  }
+
+  /** KerMLResourceValidator.resolveProxies for file k: its failed references cleared (clearUnresolvableURIFragments),
+    * then every reference of its elements resolved, elements in containment pre-order, each element's references
+    * feature by feature in the metamodel's order (EcoreUtil2.resolveLazyCrossReferences). TO DO (phase 2 step 5):
+    * transformation (ElementUtil.transformAll) first. */
+  def resolveFile(k: Z): Unit = {
+    val start = md.refStart(k)
+    val end = md.refStart(k + 1)
+    for (n <- start until end if links(n) == Resolver.Failed) {
+      links(n) = Resolver.Unresolved
+    }
+    for (g <- md.fileStart(k) until md.fileStart(k + 1)) {
+      val c = md.classOf(g)
+      for (f <- t.classFeatures(c)) {
+        val sf = t.storedFeature(c, f)
+        if (sf == f) {
+          for (n <- md.refNumbers(g, sf)) {
+            link(n)
+          }
+        }
+      }
+    }
+  }
+
+  /** The exported elements of file k with a one-segment qualified name, by name, in containment pre-order (what
+    * Xtext's resource description exports, with KerMLQualifiedNameProvider's names, through the global scope's
+    * filter: elements with a declared name and no named container). */
+  def exportsOf(k: Z): HashMap[String, ISZ[Z]] = {
+    exports(k) match {
+      case Some(m) => return m
+      case _ =>
+    }
+    val f = md.files(k)
+    val start = md.fileStart(k)
+    // namedAbove(i): whether element i has a named container (directly or not)
+    val namedAbove = MSZ.create(f.size, F)
+    var m = HashMap.empty[String, ISZ[Z]]
+    for (i <- 0 until f.size) {
+      val c = f.containerOf(i)
+      if (c >= 0) {
+        namedAbove(i) = namedAbove(c) || Derived.str(this, start + c, org.sireum.hamr.sysml.pilot.metamodel.Feat.Element_declaredName).nonEmpty
+      }
+      if (!namedAbove(i)) {
+        Derived.str(this, start + i, org.sireum.hamr.sysml.pilot.metamodel.Feat.Element_declaredName) match {
+          case Some(name) =>
+            val old: ISZ[Z] = m.get(name) match {
+              case Some(x) => x
+              case _ => ISZ()
+            }
+            m = m + name ~> (old :+ (start + i))
+          case _ =>
+        }
+      }
+    }
+    exports(k) = Some(m)
+    return m
+  }
+}
