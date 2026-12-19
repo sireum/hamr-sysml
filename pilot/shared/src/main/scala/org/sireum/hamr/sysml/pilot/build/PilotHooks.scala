@@ -25,9 +25,7 @@
  * (org/omg/sysml/util/TypeUtil.java) and FeatureUtil.addFeatureValueTo (org/omg/sysml/util/FeatureUtil.java,
  * (c) 2021-2025 Model Driven Solutions, Inc., 2026 Budapest University of Technology and Economics, 2026
  * Obeo), and of Usage_isReference_SettingDelegate (org/omg/sysml/delegate/setting/
- * Usage_isReference_SettingDelegate.java, (c) 2022 Model Driven Solutions, Inc.), and of
- * RequirementUsageImpl.setDeclaredShortName and RequirementDefinitionImpl.setDeclaredShortName
- * (org/omg/sysml/lang/sysml/impl, EMF-generated, with no notices of their own). Changed: they write into
+ * Usage_isReference_SettingDelegate.java, (c) 2022 Model Driven Solutions, Inc.). Changed: they write into
  * HAMR's element files (ElementFileBuilder) instead of EMF objects.
  *****************************************************************************/
 package org.sireum.hamr.sysml.pilot.build
@@ -35,10 +33,10 @@ package org.sireum.hamr.sysml.pilot.build
 import org.sireum._
 import org.sireum.hamr.sysml.kerml.build.Hooks
 import org.sireum.hamr.sysml.kerml.model.{ElementFileBuilder, Value}
-import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat, FeatureDirectionKind, Metamodel, VisibilityKind}
+import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat, FeatureDirectionKind, VisibilityKind}
 
-/** The assignments that the pilot implements in code: of features it does not store (operand and
-  * isReference), and of a requirement's declaredShortName, which is its reqId. */
+/** The assignments that the pilot implements in code, of features it does not store: operand and isReference.
+  * (A requirement's declaredShortName, which is its reqId, needs no hook: the class table has the redefinition.) */
 @record class PilotHooks() extends Hooks {
 
   def addElement(b: ElementFileBuilder, owner: Z, feature: String, value: Z): B = {
@@ -50,19 +48,6 @@ import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat, FeatureDirectionKind, M
   }
 
   def setValue(b: ElementFileBuilder, owner: Z, feature: String, v: Value, offset: Z, length: Z): B = {
-    if (feature == "declaredShortName") {
-      // RequirementUsageImpl and RequirementDefinitionImpl.setDeclaredShortName: setReqId
-      val c = b.classOf(owner)
-      if (Metamodel.table.isSubclass(c, Cls.RequirementUsage)) {
-        b.addValue(e = owner, feature = Feat.RequirementUsage_reqId, v = v, off = offset, len = length)
-        return T
-      }
-      if (Metamodel.table.isSubclass(c, Cls.RequirementDefinition)) {
-        b.addValue(e = owner, feature = Feat.RequirementDefinition_reqId, v = v, off = offset, len = length)
-        return T
-      }
-      return F
-    }
     if (feature == "isReference") {
       // Usage_isReference_SettingDelegate.set: isComposite is the negation of isReference
       v match {

@@ -55,12 +55,19 @@ class BuilderTest extends TestSuite {
         val (u, c, s) = inputs(i)
         Builder.build(u, c, Parser.parse(Some(u), c, s, message.Reporter.create).get, s, message.Reporter.create)
       })
+      val built = inputs.indices.map(i => Builder.build(inputs(i)._1, inputs(i)._2, trees(i), inputs(i)._3, message.Reporter.create))
+      val post = median(inputs.indices.foreach(i => PostProcessors.postProcessAll(built(i), inputs(i)._3)))
+      val all = median(java.util.stream.IntStream.range(0, inputs.size).parallel().forEach { i =>
+        val (u, c, s) = inputs(i)
+        Builder.load(u, c, Parser.parse(Some(u), c, s, message.Reporter.create).get, s, message.Reporter.create)
+      })
       println(f"${inputs.size} files, median of 15 after warm-up: parse $parse%.0f ms; build $build%.0f ms; build in parallel $buildPar%.0f ms; parse and build in parallel $both%.0f ms")
+      println(f"post-process $post%.0f ms; parse, build and post-process in parallel $all%.0f ms")
       assert(langs._1.rules.size > 0)
     }
   }
 
-  "every HAMR test model builds without errors (GUMBO blocks as the pilot reads them)" in {
+  "every HAMR test model builds and post-processes without errors (GUMBO blocks as the pilot reads them)" in {
     val hamr = Os.path(implicitly[sourcecode.File].value).up.up.up.up.up.up.up.up.up.up.up.up.up
     val dirs = Seq(hamr / "codegen" / "jvm" / "src" / "test" / "resources" / "models",
       hamr / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models").filter(_.exists)
@@ -73,7 +80,7 @@ class BuilderTest extends TestSuite {
       val content = f.read
       Parser.parse(Some(f.toUri), content, T, r) match {
         case Some(tree) if !r.hasError =>
-          Builder.build(f.toUri, content, tree, T, r)
+          Builder.load(f.toUri, content, tree, T, r)
           assert(!r.hasIssue, s"$f: ${r.messages.elements.map(_.text.value).mkString("; ")}")
           n += 1
         case _ => if (!f.value.value.contains("AGREE")) assert(F, s"$f does not parse")

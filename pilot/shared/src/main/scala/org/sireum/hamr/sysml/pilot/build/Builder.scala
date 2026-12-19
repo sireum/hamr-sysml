@@ -35,4 +35,11 @@ object Builder {
     tb.buildRoot(tree)
     return tb.b.freeze()
   }
+
+  /** The elements of a file as the pilot has them once it is loaded, before anything is resolved: built, then
+    * post-processed. */
+  def load(uri: String, content: String, tree: ParseTree, isSysML: B, reporter: Reporter): ElementFile = {
+    return PostProcessors.postProcessAll(
+      build(uri = uri, content = content, tree = tree, isSysML = isSysML, reporter = reporter), isSysML)
+  }
 }

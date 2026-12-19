@@ -782,7 +782,8 @@ are the only features the grammars write that the metamodel does not store.
   points and the pilot's UTF-16 units: they differ only after a character outside the Basic Multilingual
   Plane, which none of the compared files has.
 - **Pilot behavior beyond the grammars,** found by the comparison: a requirement's short name is its `reqId`
-  (`RequirementUsageImpl` and `RequirementDefinitionImpl` set it so), a hook on a stored feature; and the
+  (`RequirementUsageImpl` and `RequirementDefinitionImpl` set it so; since step 4 the class table's
+  redefinitions give this, see below); and the
   initialization table (`Initialization`): nine constructors in the pilot's model implementation set a value
   and make it the feature's default for the class, such as a `FeatureChainExpression`'s operator `"."` and a
   `FramedConcernMembership`'s kind `requirement`. They are defaults, not written values. A reference's
@@ -817,14 +818,59 @@ are the only features the grammars write that the metamodel does not store.
 the post-processors call while files are loaded, such as `ElementUtil.unescapeString`, which the first
 inventory placed in phase 2. They are ported by hand once the builder works.
 
-**Checking against the pilot.** The pilot runner gets a listing of every element, at two points: right
-after parsing (what the builder makes), and after the post-processors, before anything is resolved or
-validated, since validation transforms the model. The current runner validates first, so it must stop
-earlier. An element is identified by its container path (container, containing feature and index), and
-the listing gives its class, values (null distinct from empty), which features were written and where,
-its references (feature, index, spelling, position, and for known targets the target's path), and its
-contained elements in order. Derived properties are not read. HAMR writes the same listings, and the two
-are compared on the standard library, the pilot's examples and the HAMR models.
+*Done (step 4, 2026-12-18).* When the pilot loads a file, its linker installs proxies for the references
+and then runs a post-processor on every element, in containment pre-order (`KerMLLinker.postProcessAll`).
+None of them resolves a name: they read references only to see whether they are set (`eGet(ref, false)`).
+`PostProcessors` (`hamr-sysml-pilot`) ports them; `Builder.load` is `build` followed by them.
+
+- **What they do:** fill in the ends of relationships that the source leaves implicit (a feature typing's
+  `typedFeature` is the feature that owns it, a subsetting's `subsettedFeature` is its last owned related
+  element, as a known target); unescape names, strings and comment bodies; set flags (`isEnd` from an end
+  feature membership, a parameter's direction from its membership, a usage's `isComposite` by its kind and
+  place, `isVariable` for a constant feature, `isAbstract` for a variation, `isPortion`); and add elements:
+  a result parameter for each instantiation and feature reference expression, a multiplicity for some
+  usages, and a target feature for a feature chain's source. On the library they add 16,510 elements (to
+  109,848) and 12,972 known references.
+- **Which post-processor:** the factories map an element to one through EMF's generated switch
+  (`SysMLSwitch`), which tries the class's cases in a generated order, not the nearest superclass first: a
+  `SuccessionAsUsage` gets `Usage`'s post-processor, and in a KerML file an action would get `Step`'s.
+  The generator now emits each class's order (`Metamodel.switchOrder`), and a test checks the choice for
+  every class against the pilot's factories.
+- **Redefinitions:** the pilot's implementation classes store a redefined feature in the one that
+  redefines it: setting a feature typing's `general` sets its `type`, a cross subsetting's
+  `subsettedFeature` is its `crossedFeature`, and a requirement's `declaredShortName` is its `reqId`. Where
+  a derived feature redefines it (a usage's `isVariable`, an owning membership's `memberName`), nothing is
+  stored. The generator reads the ecore's `redefines` annotations (51 involve stored features) into the
+  class table: `storedFeature(class, feature)` gives where a class stores a feature, `featureId` follows
+  it (so the builder needs no `reqId` hook), and the accessors of redefined features read through it.
+- **Changes to a built file** go through `ElementFileEditor` (`hamr-sysml-kerml`): values set replace the
+  file's in place, new elements are appended to their container's children, and the file is frozen again,
+  in pre-order, as the pilot's `eAllContents` lists it. The elements added are not post-processed. The
+  pilot's iterator visits some of them (those added below an element it has not reached), but their
+  post-processors change nothing.
+- **Result:** after post-processing, all elements match the pilot's in structure, values and where they
+  are written, references (known targets included) and positions: library 109,848, KerML examples 8,802, SysML examples 67,726,
+  HAMR's models 43,491 and 88,793 (318,660 in all). Nothing needed fixing after the first comparison.
+- **Speed** (library, medians after warm-up, machine quiet): post-processing 206 ms single-threaded (347 ms
+  before two changes: the string functions count, then fill an array of that size, in `while` loops, since
+  `slice` and `for` copy character by character through closures; and the editor writes the changed file's
+  arrays directly instead of replaying them through `ElementFileBuilder.freeze`). Parsing, building and
+  post-processing in parallel: 105 ms (70 ms without post-processing). The pilot loads the library,
+  post-processing included, in about 266 ms single-threaded. What remains: writing the file 30%, comment
+  bodies 11%, the rest spread; for step 5.
+
+**Checking against the pilot.** `PilotDump` lists every element at two points: right after parsing (what
+the builder makes), and, with `--post`, after loading each file as a resource on its own, which runs the
+post-processors. The second listing checks that nothing was resolved (one resource in the set, no errors,
+each reference that is not a known target is a proxy with its node) and lists references by the stored
+features' values, a known target as a `K` line with the target's index. EMF's resolving lists resolve a
+proxy on `get`, so the listing reads them through `basicList`. The listing gives each element's class,
+container, containing feature and index, position, the values EMF considers set, and its references.
+Both listings also say where the source writes each attribute (`W` lines: the nodes
+`NodeModelUtils.findNodesForFeature` gives, which is how a post-processor asks whether `isComposite` was
+written); they are compared with the positions of HAMR's values (the pilot's `isReference` is HAMR's
+`isComposite`, through the hook). Derived properties are not read. `PilotCompareTest` compares both listings
+with `Builder.build` and `Builder.load` on the standard library, the pilot's examples and the HAMR models.
 
 **Order of work:** (1) the parse tree conversion, and the speed of parsing, converting and building;
 (2) the generator, with the creation protocol, the write hooks, the initialization table and the
@@ -833,7 +879,8 @@ parsing, and the second listing; (5) parallel building and caching.
 
 **Risks.** Pilot behavior that is in neither the grammar nor the metamodel: setting delegates, list
 classes, constructors and post-processors. The hooks and the initialization table come from reading
-that code, and the two listings are what catch anything missed.
+that code, and the two listings are what catch anything missed. Code the corpora do not exercise is
+checked less: a post-processor's branch that no file reaches matches the pilot only by reading.
 
 ## Risks
 

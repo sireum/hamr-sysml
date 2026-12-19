@@ -40,6 +40,31 @@ class MetamodelTest extends TestSuite {
     assert(vk.literals(VisibilityKind.PUBLIC) == String("public") && vk.literals(VisibilityKind.PRIVATE) == String("private"))
   }
 
+  "redefinitions: a redefined feature is stored where the class stores it, or nowhere" in {
+    assert(t.storedFeature(Cls.Specialization, Feat.Specialization_general) == Feat.Specialization_general)
+    assert(t.storedFeature(Cls.FeatureTyping, Feat.Specialization_general) == Feat.FeatureTyping_type)
+    // a chain: general, then FeatureTyping's type, then ConjugatedPortTyping's conjugatedPortDefinition
+    assert(t.storedFeature(Cls.ConjugatedPortTyping, Feat.Specialization_general) == Feat.ConjugatedPortTyping_conjugatedPortDefinition)
+    assert(t.storedFeature(Cls.ConjugatedPortTyping, Feat.FeatureTyping_type) == Feat.ConjugatedPortTyping_conjugatedPortDefinition)
+    assert(t.storedFeature(Cls.CrossSubsetting, Feat.Subsetting_subsettedFeature) == Feat.CrossSubsetting_crossedFeature)
+    assert(t.storedFeature(Cls.RequirementUsage, Feat.Element_declaredShortName) == Feat.RequirementUsage_reqId)
+    // redefined by derived features: crossingFeature, Usage's mayTimeVary, OwningMembership's ownedMemberName
+    assert(t.storedFeature(Cls.CrossSubsetting, Feat.Subsetting_subsettingFeature) == Z(-1))
+    assert(t.storedFeature(Cls.PartUsage, Feat.Feature_isVariable) == Z(-1))
+    assert(t.storedFeature(Cls.Feature, Feat.Feature_isVariable) == Feat.Feature_isVariable)
+    assert(t.featureId(Cls.OwningMembership, "memberName") == None[Z]())
+    assert(t.featureId(Cls.Membership, "memberName") == Some(Feat.Membership_memberName))
+    // not a feature of the class
+    assert(t.storedFeature(Cls.PartDefinition, Feat.Feature_isComposite) == Z(-1))
+    // names follow them
+    assert(t.featureId(Cls.FeatureTyping, "general") == Some(Feat.FeatureTyping_type))
+    assert(t.featureId(Cls.RequirementDefinition, "declaredShortName") == Some(Feat.RequirementDefinition_reqId))
+    // the EMF switch tries the class, then its superclasses, in the generated order
+    assert(Metamodel.switchOrder(Cls.ConnectionUsage)(0) == Cls.ConnectionUsage)
+    val order = Metamodel.switchOrder(Cls.ConnectionUsage).elements
+    assert(order.indexOf(Cls.Feature) < order.indexOf(Cls.Usage))
+  }
+
   "accessors read a file built with the metamodel's ids" in {
     // part def P; part p : P; as the pilot's parser makes it, read through the accessors
     val b = ElementFileBuilder.create("test.sysml")
@@ -69,6 +94,9 @@ class MetamodelTest extends TestSuite {
     assert(Feature.isComposite(f, 4) == None[B]()) // not written
     assert(FeatureTyping.typ(f, 5) == Some[Ref](Ref.Name("P", ISZ("P"))))
     assert(FeatureTyping.typedFeature(f, 5) == Some[Ref](Ref.Known(4)))
+    // a redefined feature, read through the class that redefines it
+    assert(Specialization.general(f, 5) == Some[Ref](Ref.Name("P", ISZ("P"))))
+    assert(Specialization.specific(f, 5) == Some[Ref](Ref.Known(4)))
     assert(t.isSubclass(f.classOf(5), Cls.Specialization))
   }
 }

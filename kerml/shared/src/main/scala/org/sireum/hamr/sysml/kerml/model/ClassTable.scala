@@ -2,6 +2,7 @@
 package org.sireum.hamr.sysml.kerml.model
 
 import org.sireum._
+import org.sireum.S32._
 
 @enum object FeatureKind {
   "Str"
@@ -27,11 +28,17 @@ import org.sireum._
 
 @datatype class EnumInfo(val name: String, val literals: ISZ[String])
 
+/** In class cls and its subclasses, feature redefining redefines stored feature redefined: setting or getting
+  * redefined is setting or getting redefining. redefining is -1 if it is not stored (it is derived). */
+@datatype class Redefinition(val cls: Z, val redefined: Z, val redefining: Z)
+
 object ClassTable {
 
   /** The table for classes numbered so that a class comes after its superclasses, and features numbered
-    * by owner (as the metamodel generator numbers them). */
-  @pure def create(classes: ISZ[ClassInfo], features: ISZ[FeatureInfo], enums: ISZ[EnumInfo]): ClassTable = {
+    * by owner (as the metamodel generator numbers them). Halts if two redefinitions of one feature apply to a
+    * class and neither is in a subclass of the other's class. */
+  @pure def create(classes: ISZ[ClassInfo], features: ISZ[FeatureInfo], enums: ISZ[EnumInfo],
+                   redefinitions: ISZ[Redefinition]): ClassTable = {
     val nc = classes.size
     val anc = MSZ.create(nc, ISZ[Z]())
     for (c <- 0 until nc) {
@@ -56,26 +63,59 @@ object ClassTable {
     for (c <- classes.indices) {
       classIndex = classIndex + classes(c).name ~> c
     }
-    var featureIndex = HashMap.empty[(Z, String), Z]
+    // where each feature of each class is stored, following redefinitions (they can chain: general, then a
+    // feature typing's type, then a conjugated port typing's conjugatedPortDefinition)
+    val nf = features.size
+    val stored = MSZ.create(nc * nf, s32"-1")
     for (c <- 0 until nc; f <- classFeatures(c)) {
-      featureIndex = featureIndex + (c, features(f).name) ~> f
+      var x = f
+      var going = T
+      while (going && x >= 0) {
+        // the redefinition of x that applies to c, in the most specific class
+        var best: Z = -1
+        for (k <- redefinitions.indices) {
+          val r = redefinitions(k)
+          if (r.redefined == x && isA(c * nc + r.cls)) {
+            if (best < 0 || isA(r.cls * nc + redefinitions(best).cls)) {
+              best = k
+            } else if (!isA(redefinitions(best).cls * nc + r.cls)) {
+              halt(s"${classes(c).name}: ${features(x).name} is redefined in both ${classes(redefinitions(best).cls).name} and ${classes(r.cls).name}")
+            }
+          }
+        }
+        if (best < 0) {
+          going = F
+        } else {
+          x = redefinitions(best).redefining
+        }
+      }
+      stored(c * nf + f) = conversions.Z.toS32(x)
     }
-    return ClassTable(classes = classes, features = features, enums = enums, ancestors = anc.toIS, isA = isA.toIS,
-      classFeatures = classFeatures, classIndex = classIndex, featureIndex = featureIndex)
+    var featureIndex = HashMap.empty[(Z, String), Z]
+    for (c <- 0 until nc; f <- classFeatures(c) if stored(c * nf + f) >= s32"0") {
+      featureIndex = featureIndex + (c, features(f).name) ~> stored(c * nf + f).toZ
+    }
+    return ClassTable(classes = classes, features = features, enums = enums, redefinitions = redefinitions,
+      ancestors = anc.toIS, isA = isA.toIS, classFeatures = classFeatures, classIndex = classIndex,
+      featureIndex = featureIndex, stored = stored.toIS)
   }
 }
 
-/** A metamodel's classes, stored features and enumerations, with what is derived from them: each class's
-  * ancestors (itself first), whether one class is a subclass of another, each class's features, and
-  * indices of the classes by name and of each class's features by name. */
+/** A metamodel's classes, stored features, enumerations and redefinitions of stored features, with what is
+  * derived from them: each class's ancestors (itself first), whether one class is a subclass of another, each
+  * class's features (redefined ones included), indices of the classes by name and of each class's features by
+  * name (a redefined feature's name gives the feature that redefines it), and where each feature of each class
+  * is stored (stored(c * features.size + f), -1 if f is not a feature of c or is redefined by a derived one). */
 @datatype class ClassTable(val classes: ISZ[ClassInfo],
                            val features: ISZ[FeatureInfo],
                            val enums: ISZ[EnumInfo],
+                           val redefinitions: ISZ[Redefinition],
                            val ancestors: ISZ[ISZ[Z]],
                            val isA: ISZ[B],
                            val classFeatures: ISZ[ISZ[Z]],
                            val classIndex: HashMap[String, Z],
-                           val featureIndex: HashMap[(Z, String), Z]) {
+                           val featureIndex: HashMap[(Z, String), Z],
+                           val stored: ISZ[S32]) {
 
   /** Whether class c is d or a subclass of d. */
   @strictpure def isSubclass(c: Z, d: Z): B = isA(c * classes.size + d)
@@ -84,7 +124,13 @@ object ClassTable {
     return classIndex.get(name)
   }
 
-  /** The feature of class c (its own or inherited) with a name. */
+  /** The feature of class c (its own or inherited) that stores the values of class c's feature f: f, or the
+    * stored feature that redefines it in c; -1 if f is not a feature of c or a derived feature redefines it
+    * in c (nothing is stored). */
+  @strictpure def storedFeature(c: Z, f: Z): Z = stored(c * features.size + f).toZ
+
+  /** The feature of class c (its own or inherited) with a name, or the stored feature that redefines it in c;
+    * None if there is none, or a derived feature redefines it in c. */
   @pure def featureId(c: Z, name: String): Option[Z] = {
     return featureIndex.get((c, name))
   }
