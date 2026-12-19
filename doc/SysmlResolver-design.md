@@ -1,7 +1,8 @@
 # SysML/KerML Resolver Design: Port the Pilot Implementation's Semantics
 
-**Status:** draft, 2026-12-18. Phase 0 is done, except one model fix (`GumboC`). Of the front end itself,
-the Xpect test reader and phase 1's first step (parse trees) are written. Revised after one Codex review. Decided so far:
+**Status:** draft, 2026-12-19. Phase 0 is done, except one model fix (`GumboC`). Phase 1 is done: HAMR loads
+KerML and SysML files as the pilot does before resolving, checked against the pilot (phase 1 plan). The phase 2
+plan is reviewed (Codex round 9) and accepted. The design was revised after Codex reviews. Decided so far:
 
 - Base the resolver on the pilot implementation, and support KerML files.
 - Port the pilot's resolution code to Slang (option B), rather than calling its Java code.
@@ -17,6 +18,9 @@ the Xpect test reader and phase 1's first step (parse trees) are written. Revise
 - GUMBO stays embedded in `language "GUMBO"` blocks for this port (phase 3 as planned). Later, GUMBO
   will be written natively in SysML, and the embedded form will remain supported as a deprecated
   feature (D8).
+- Results found while part of the model is skipped are handled as the pilot handles them, with its link
+  states and cache invalidations, not recomputed (D2). Phase 2 is checked per order of the files against the
+  pilot in the same order, and any order dependence of the pilot is recorded.
 
 Everything marked *proposed* is open for review.
 
@@ -342,15 +346,18 @@ the resolver:
 As in the pilot, resolution is on demand, because finding a name can require resolving an import or a
 specialization first. The "being resolved" set (F4, rule 5) is ported exactly.
 
-**When a result is final.** While some reference is being resolved, part of the model is skipped, so
-*any* result found then can be wrong. A name may be missing, or the match may be one that a skipped
-specialization would have overridden. The same holds for cached lists such as inherited members. So:
+**When a result is final: as in the pilot** (decided 2026-12-19, after a Codex review found that the
+earlier rule here, recomputing any result found while something was skipped, is not what the pilot does).
+While some reference is being resolved, part of the model is skipped, so a result found then can differ from
+one found later. The pilot does not correct this in general, and neither does the port:
 
-- a result is final only if nothing was skipped while computing it. Otherwise it is used for the
-  lookup in progress and computed again later;
-- the order of work follows the pilot: transform the elements, clear what was provisional, then resolve
-  every reference (`KerMLResourceValidator`);
-- tests resolve the same files in different orders and must get the same results.
+- a resolved link stays resolved; a failed one is recorded as failed until the validator clears the
+  failures after transforming a resource (`KerMLResourceValidator`); adapter caches are cleared by their own
+  rules. The port keeps the same link states and the same invalidations;
+- the order of work follows the pilot: transform a resource, clear the failed links, then resolve every
+  reference;
+- tests resolve the same files in different orders and compare each with the pilot run in the same order;
+  where the pilot's results depend on the order, that is recorded (phase 2 plan, step 7).
 
 **Cost.** Assigning or returning a stored `@record` copies it, so the resolver is passed as a
 parameter and never returned or stored a second time. Its tables hold immutable values, which are
@@ -617,7 +624,7 @@ memory is spent where it buys speed:
 |---|---|---|
 | 0 | *Done:* list the pilot code the port needs (F4), with its license headers; extend the pilot runner to list references and targets; regenerate `hamr-sysml-parser` from pilot 2026-10 (released as `4.20261216.d903d4d`); write the Xpect reader; fix the models (D6), except `GumboC`; run the pilot on the HAMR models in CI | the size of the port is known and accepted; the current front end passes its tests on the new parser; all the pilot's test and example files parse as they should; the pilot reports no errors on any HAMR model, and CI checks it |
 | 1 | Element model; builders for KerML and SysML, including the elements added after parsing | the standard library, the pilot's examples and all HAMR models build; their owners, memberships and flags match the pilot's |
-| 2 | Lookup, inheritance, effective names, implied elements, and the evaluation that resolution needs | every reference in the standard library, the examples and the HAMR models resolves to the same element as in the pilot, in any order; `scope` and `linkedName` tests pass; speed and memory are measured and acceptable |
+| 2 | Lookup, inheritance, effective names, implied elements, and the evaluation that resolution needs | every reference in the standard library, the examples and the HAMR models resolves to the same element as in the pilot, for each order of the files the same as the pilot in that order; `scope` and `linkedName` tests pass; speed and memory are measured and acceptable |
 | 3 | GUMBO blocks; property values; translation to AIR, except KerML data types; the new front end behind an option | identical AIR for all HAMR models, and the existing front-end tests pass with it |
 | 4 | Validation checks; `.kerml` in the CLI and language server; KerML data types (D10) | `errors`, `noErrors` and `warnings` tests pass, with any exceptions listed here; the pilot and HAMR agree on which examples and models are valid; a SysML model that uses a KerML data type goes through codegen |
 | 5 | Make it the default; delete the old front end, `SysmlAst` and the mock library | CI passes on all platforms |
@@ -863,8 +870,8 @@ None of them resolves a name: they read references only to see whether they are 
 the pilot does before resolving: parsed, built and post-processed, the files in parallel (`mParMapCores`, the
 largest first), each giving its elements or, with errors, its messages. `FileCache` (`hamr-sysml-kerml`) keeps
 the files that loaded without any message, by language and content: a file is built once for its content,
-whatever its URI, and a cached file is returned with the URI asked for. A file with errors or warnings is
-loaded again, so that it reports them. The cache is in memory, for a process that loads models more than once
+whatever its URI (also when one call has the same content twice), and a cached file is returned with the URI
+asked for. A file with errors or warnings is loaded again, for each of its URIs, so that it reports them. The cache is in memory, for a process that loads models more than once
 (the server, the IVE); keeping it on disk, and the prebuilt library (D4), come with the resolver.
 
 - **Speed** (library, 94 files, machine not quiet): on 16 cores about 110 ms, on one core about 650 ms; from
@@ -896,6 +903,104 @@ parsing, and the second listing; (5) parallel building and caching.
 classes, constructors and post-processors. The hooks and the initialization table come from reading
 that code, and the two listings are what catch anything missed. Code the corpora do not exercise is
 checked less: a post-processor's branch that no file reaches matches the pilot only by reading.
+
+### Phase 2 plan (accepted 2026-12-19)
+
+Phase 2 resolves every reference as the pilot does. It is done when every reference in the standard
+library, the pilot's examples and the HAMR models resolves to the same element as in the pilot (for each
+order of the files, as the pilot does in that order); the `scope`
+and `linkedName` Xpect tests pass; and speed and memory are measured and acceptable (Phases). The code is the
+inventory's phase 2 (752 methods, 5,802 lines) and more (below), in `hamr-sysml-pilot` (EPL), with the
+pilot's names and structure (D3). Revised after a Codex review (round 9).
+
+**How the pilot resolves** (read from the 2026-10 sources). Validating a resource first transforms it, then
+resolves its proxies (`KerMLResourceValidator.resolveProxies`, after clearing the resource's unresolvable URI
+fragments):
+
+- **Transformation** (`ElementUtil.transformAll`) runs the adapter `doTransform` of each element once (22
+  adapters override it), from the root down through owned relationships to their owned related elements; the
+  relationships themselves are not transformed there. A type computes its implied general types
+  (`ImplicitGeneralizationMap`: library types by qualified name) and drops those a declared specialization
+  makes unnecessary; a feature computes its featuring type, its value's binding connector and its
+  redefinitions. Most of this stays in the adapters, outside the model's contents: implied general types,
+  binding connectors (separate lists in `TypeAdapter`), elements given a context by `VirtualContainer`
+  without being contained. **But some transformations change the model itself:** a transition usage inserts a
+  membership at the front of its relationships, or fills in an existing membership's element, and adds a
+  contained transition-link feature (`TransitionUsageAdapter`); a flow end's feature gets a direction
+  (`FlowEndAdapter`). Transformation already resolves names: library types, redefined features.
+- **Resolution** then reads every stored reference in content order, which resolves its proxy:
+  `KerMLScopeProvider.getScope` picks where the search starts, and `KerMLScope.resolve` searches owned
+  memberships, inherited ones (`gen`), imports (`imp`), enclosing namespaces, and the global scope. Ordinary
+  lookups can also add members to the model.
+- **The library** is found three ways: the global scope starts from exported single-segment names, then looks
+  inside namespaces (`KerMLGlobalScopeProvider`); implied library types are fetched by full qualified name
+  from the exported objects (`KerMLLibraryProvider`); and the library's `.index.json` prunes a search before
+  it looks at a library namespace's members, inheritance or imports (`KerMLScope.resolve`,
+  `LibraryNamespaces.canContainMember`).
+- **Link states and cycles:** a resolved link replaces its proxy; a failed one is recorded as an unresolvable
+  URI fragment until the validator clears them; Xtext detects cyclic resolution of one reference, separately
+  from the scope provider's set of visited elements (F4, rule 5). Adapter caches are cleared by their own
+  rules, and reading some derived properties recomputes (`getAllRedefinedFeatures`, implicit general types).
+
+**The port's structure** (D2):
+
+- **Ids:** an element is (file, index), packed into one `Z`; files numbered in load order, the library first,
+  in a fixed range.
+- **The resolver** is one `@record` passed as a parameter. It holds what the pilot keeps in proxies, adapters
+  and changed model state: per reference, its link state (resolved target, failed, being resolved); per
+  element, whether it is transformed and its caches, with the pilot's invalidation rules; elements created by
+  resolution, each with an id, the rule and adapter slot that made it, and whether it is contained in the model
+  or only held by an adapter; and an **overlay of changes to loaded elements**: containment edits in order
+  (insertions at a position included), attribute values set, references set. Every accessor reads the files
+  through the overlay. Held structure (implied specializations, binding connectors) never becomes owned
+  relationships by accident.
+- **Ported in the pilot's shape:** a Slang object per adapter and utility class, whose methods take the
+  resolver and an element id; derived properties as functions of the same; lazy resolution as "resolve on first
+  read", with the pilot's link states.
+- **Properties read by name:** the evaluator gets any metamodel property by name (`ModelLevelExpressionEvaluator`),
+  so the port needs a registry from property names to stored features and to the derived properties it ports,
+  and an error for a property it does not port. Methods the inventory put in phase 4 can also be reached during
+  resolution; they are ported when the comparison reaches them.
+
+**Order of work.** Each step has named fixtures that must match and must keep matching (a regression fails the
+build); aggregate counts are reported besides.
+
+1. **The oracle.** `PilotDump --resolve`: one resource set with the library and the files; before anything is
+   transformed, every element of every resource, the library included, gets its post-processing index; then
+   each resource is transformed and resolved as the validator does before its checks, with the library index
+   as the pilot configures it. The listing is a **passive snapshot**: references read without resolving,
+   adapter fields read without computing. It gives each reference's state and target, with elements identified
+   by their baseline index, or, for elements created by resolution, by the element (baseline index) and adapter
+   slot or rule that made them and a path inside what it made; contained additions, attribute changes and moved
+   positions of loaded elements; and per type its implied general types by kind, binding connectors and their
+   contents, per feature its featuring types and computed redefinitions. Derived properties that compute are
+   compared separately, read in a fixed order after the snapshot. A third comparison in `PilotCompareTest` reads
+   it; an Xpect runner checks `scope` and `linkedName`.
+2. **Model access and the resolver's foundation:** ids across files, the overlay and every accessor through it,
+   link states and both kinds of cycle detection, caches with their invalidation, the three library mechanisms
+   (with the index; turning pruning off needs evidence that nothing else changes), and the property registry.
+3. **Lookup without inheritance:** owned memberships, aliases, imports (namespace, membership, recursive,
+   `all`, visibility), enclosing namespaces, the global scope, qualified names and shadowing.
+4. **Inheritance and redefinition:** supertypes (specializations, conjugation, feature chains), inherited
+   memberships and visibility, redefinition, effective names (`TypeAdapter`, `TypeUtil`, `FeatureAdapter`,
+   `FeatureUtil`, `UsageUtil`).
+5. **Transformation:** `ImplicitGeneralizationMap` and the 22 `doTransform`s, with their model changes.
+6. **Expressions and evaluation** that resolution needs: an expression's result namespace, package filters
+   and semantic metadata, the evaluator functions they use, and the derived properties filters read by name.
+7. **Order and speed:** the pilot's order (transform each resource, then resolve it); each order of the files
+   matches the pilot run in that same order, and where the pilot's results depend on the order it is recorded
+   here; speed and memory on the three sets.
+
+**The library, resolved once.** Reusing a resolved library across models (D4, D11) needs a contract: an
+immutable baseline (the library's files, links and caches as resolved on its own) and resolver-local state for
+everything a model's resolution adds or changes in library elements' caches. It is accepted only after runs
+with a fresh library and with the reused one give the same results, over consecutive models and file orders.
+
+**Risks.** Order dependence and caches (step 7 shows where). Speed: building showed Slang's cost per element
+access, and resolution reads far more; the resolver's tables are arrays indexed by element where they can be.
+Steps 3 to 6 depend on each other (a lookup can need an implied specialization), so a step's fixtures are
+chosen to need only what is done. The overlay must be read everywhere the files are; a missed accessor reads
+the model before transformation.
 
 ## Risks
 
