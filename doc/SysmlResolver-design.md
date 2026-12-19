@@ -859,6 +859,21 @@ None of them resolves a name: they read references only to see whether they are 
   post-processing included, in about 266 ms single-threaded. What remains: writing the file 30%, comment
   bodies 11%, the rest spread; for step 5.
 
+*Step 5, loading in parallel and caching (2026-12-18).* `Loader` (`hamr-sysml-pilot`, JVM) loads files as
+the pilot does before resolving: parsed, built and post-processed, the files in parallel (`mParMapCores`, the
+largest first), each giving its elements or, with errors, its messages. `FileCache` (`hamr-sysml-kerml`) keeps
+the files that loaded without any message, by language and content: a file is built once for its content,
+whatever its URI, and a cached file is returned with the URI asked for. A file with errors or warnings is
+loaded again, so that it reports them. The cache is in memory, for a process that loads models more than once
+(the server, the IVE); keeping it on disk, and the prebuilt library (D4), come with the resolver.
+
+- **Speed** (library, 94 files, machine not quiet): on 16 cores about 110 ms, on one core about 650 ms; from
+  the cache under 0.1 ms. The largest file alone takes 60 ms (`ISQElectromagnetism`, 115,000 characters), so
+  in parallel the files cannot load in less. Reading a node's children now traces the accepting path back
+  through the DFA's moves instead of building a path for every item, and each DFA state has a table from child
+  symbol to transition; neither changed the time much: what remains is Slang's cost per node (sequence
+  access, boxed integers, small arrays), spread over the builder.
+
 **Checking against the pilot.** `PilotDump` lists every element at two points: right after parsing (what
 the builder makes), and, with `--post`, after loading each file as a resource on its own, which runs the
 post-processors. The second listing checks that nothing was resolved (one resource in the set, no errors,

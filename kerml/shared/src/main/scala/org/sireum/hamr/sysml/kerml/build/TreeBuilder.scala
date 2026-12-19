@@ -288,8 +288,6 @@ object Step {
 
 }
 
-@datatype class PathNode(val step: Step, val prevOpt: Option[PathNode])
-
 object TreeBuilder {
 
   /** The text of a tree without hidden tokens, tokens joined as written next to each other. */
@@ -391,57 +389,75 @@ object TreeBuilder {
     }
   }
 
-  /** The path after steps, where a Use step's child is i (the steps of a DFA move use -1 for the child read). */
-  @pure def extend(p: Option[PathNode], steps: ISZ[Step], i: Z): Option[PathNode] = {
-    var r = p
-    for (st <- steps) {
-      st match {
-        case st: Step.Use => r = Some(PathNode(Step.Use(i, st.reading), r))
-        case _ => r = Some(PathNode(st, r))
-      }
-    }
-    return r
-  }
-
   /** The steps of the path that reads children through the rule's DFA, or the index of the first child that
-    * no path can read (children.size if none accepts at the end). */
+    * no path can read (children.size if none accepts at the end). The DFA is run first, recording each child's
+    * transition; then the accepting item's path is traced back through the transitions' moves (each target item
+    * has one), so that no path is built for items that do not accept. A Use step's child is the child read (the
+    * DFA's steps have -1). */
   @pure def read(d: Dfa, symbols: ISZ[Z]): Either[ISZ[Step], Z] = {
-    var paths: ISZ[Option[PathNode]] = for (st <- d.init) yield extend(None(), st, -1)
+    val n = symbols.size
+    val sources = MSZ.create(n, 0) // each child's source state
+    val trans = MSZ.create(n, 0) // each child's transition, as an index in its source state's targets
     var s: Z = 0
-    for (i <- symbols.indices) {
+    var i: Z = 0
+    while (i < n) {
       val st = d.states(s)
-      var k: Z = 0
-      while (k < st.symbols.size && st.symbols(k) != symbols(i)) {
-        k = k + 1
-      }
-      if (k == st.symbols.size) {
+      val k = st.transitionOf(symbols(i))
+      if (k < 0) {
         return Either.Right(i)
       }
-      val tr = st.targets(k)
-      paths = for (m <- tr.moves) yield extend(paths(m.from), m.steps, i)
-      s = tr.target
+      sources(i) = s
+      trans(i) = k
+      s = st.targets(k).target
+      i = i + 1
     }
     val acc = d.states(s).accept
     if (acc < 0) {
-      return Either.Right(symbols.size)
+      return Either.Right(n)
     }
-    // the path's steps, first to last (the path links them last to first)
+    // the number of steps, back from the accepting item
+    var item = acc
     var size: Z = 0
-    var p = paths(acc)
-    while (p.nonEmpty) {
-      size = size + 1
-      p = p.get.prevOpt
+    var sample: Option[Step] = None() // a step, to create the array with
+    i = n - 1
+    while (i >= 0) {
+      val m = d.states(sources(i)).targets(trans(i)).moves(item)
+      size = size + m.steps.size
+      if (sample.isEmpty && m.steps.nonEmpty) {
+        sample = Some(m.steps(0))
+      }
+      item = m.from
+      i = i - 1
     }
+    val first = d.init(item)
+    size = size + first.size
     if (size == 0) {
       return Either.Left(ISZ())
     }
-    val steps = MSZ.create(size, paths(acc).get.step)
-    p = paths(acc)
-    var k = size - 1
-    while (p.nonEmpty) {
-      steps(k) = p.get.step
+    // the steps, filled last to first
+    val steps = MSZ.create[Step](size, if (sample.nonEmpty) sample.get else first(0))
+    var k = size
+    item = acc
+    i = n - 1
+    while (i >= 0) {
+      val m = d.states(sources(i)).targets(trans(i)).moves(item)
+      var j = m.steps.size - 1
+      while (j >= 0) {
+        k = k - 1
+        steps(k) = m.steps(j) match {
+          case st: Step.Use => Step.Use(i, st.reading)
+          case st => st
+        }
+        j = j - 1
+      }
+      item = m.from
+      i = i - 1
+    }
+    var j = first.size - 1
+    while (j >= 0) {
       k = k - 1
-      p = p.get.prevOpt
+      steps(k) = first(j)
+      j = j - 1
     }
     return Either.Left(steps.toIS)
   }
@@ -455,8 +471,29 @@ object TreeBuilder {
 @datatype class DTrans(val target: Z, val moves: ISZ[Move])
 
 /** A DFA state: its items (NFA states), its transitions (symbols(k), the language's id of a child symbol,
-  * to targets(k)), and the index of the accepting item (-1 if none). */
-@datatype class DState(val items: ISZ[Z], val symbols: ISZ[Z], val targets: ISZ[DTrans], val accept: Z)
+  * to targets(k)), and the index of the accepting item (-1 if none). transitionOf(sym) is the k for symbol
+  * sym, or -1 (a table, so that reading a child is one lookup). */
+@datatype class DState(val items: ISZ[Z], val symbols: ISZ[Z], val targets: ISZ[DTrans], val accept: Z,
+                       val table: ISZ[Z]) {
+
+  @strictpure def transitionOf(sym: Z): Z = if (0 <= sym && sym < table.size) table(sym) else -1
+}
+
+object DState {
+
+  /** The table of transitionOf, for a state's symbols: indexed by symbol, up to the largest. */
+  @pure def tableOf(symbols: ISZ[Z]): ISZ[Z] = {
+    var max: Z = -1
+    for (sym <- symbols if sym > max) {
+      max = sym
+    }
+    val r = MSZ.create(max + 1, -1)
+    for (k <- symbols.indices) {
+      r(symbols(k)) = k
+    }
+    return r.toIS
+  }
+}
 
 /** A rule's automaton made deterministic over child symbols: init has the steps (actions) to each item of the
   * first state. Each item keeps one path to it, whichever the construction reaches first, so that a child is
@@ -555,7 +592,8 @@ object Dfa {
       d = d + 1
     }
     val states: ISZ[DState] = for (k <- items.indices) yield
-      DState(items = items(k), symbols = transSymbols(k), targets = transTargets(k), accept = acceptIndex(items(k), a.accept))
+      DState(items = items(k), symbols = transSymbols(k), targets = transTargets(k), accept = acceptIndex(items(k), a.accept),
+        table = DState.tableOf(transSymbols(k)))
     val initSteps: ISZ[ISZ[Step]] = for (c <- init) yield c._3
     return Dfa(states, initSteps)
   }
