@@ -20,13 +20,16 @@
  * Translated to Slang and changed from the SysML v2 Pilot Implementation, release 2026-10, by HAMR's
  * KerML/SysML front end: FeatureUtil.getLastChainingFeatureOf, getRedefinedFeaturesWithComputedOf,
  * getAllRedefinedFeaturesOf, addAllRedefinedFeaturesTo, TypeUtil.getFeaturesRedefinedBy, FeatureAdapter's redefinition
- * methods, Feature_chainingFeature, Feature_ownedRedefinition, Type_ownedFeature and Package_filterCondition
- * (org.omg.sysml.logic/.../util, adapter, delegate, (c) Model Driven Solutions, Inc.).
+ * methods, Feature_chainingFeature, Feature_ownedRedefinition, Type_ownedFeature, Package_filterCondition,
+ * NamespaceUtil.addAdditionalMembersTo with ConstructorExpressionAdapter.addResultTyping and
+ * TransitionUsageAdapter.computeSource (org.omg.sysml.logic/.../util, adapter, delegate, (c) Model Driven Solutions,
+ * Inc.).
  * Changed: what later steps of the port supply is not there yet (each marked TO DO).
  *****************************************************************************/
 package org.sireum.hamr.sysml.pilot.resolve
 
 import org.sireum._
+import org.sireum.hamr.sysml.kerml.model.Ref
 import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat}
 
 /** Redefinition and feature chains, as lookup uses them. */
@@ -96,9 +99,44 @@ object Redefinitions {
 /** What transformation adds, as lookup uses it. */
 object Transformations {
 
-  /** NamespaceUtil.addAdditionalMembersTo (NamespaceAdapter.addAdditionalMembers). TO DO (phase 2 step 5):
-    * transition usages and constructor expressions. */
+  /** NamespaceUtil.addAdditionalMembersTo (addAdditionalMembers, by the adapter's override):
+    * ConstructorExpressionAdapter's result typing; TransitionUsageAdapter's source (computeSource), then its link
+    * connectors (TO DO, phase 2 step 5b: computeTransitionLinkConnectors, with the binding connectors). */
   def addAdditionalMembersTo(r: Resolver, ns: Z): Unit = {
+    if (Adapters.adapterIs(r, ns, Cls.ConstructorExpression)) {
+      constructorAddResultTyping(r, ns)
+    } else if (Adapters.adapterIs(r, ns, Cls.TransitionUsage)) {
+      computeTransitionSource(r, ns)
+    }
+  }
+
+  /** ConstructorExpressionAdapter.addResultTyping: the owned result parameter is typed by (or subsets) the
+    * instantiated type. */
+  def constructorAddResultTyping(r: Resolver, e: Z): Unit = {
+    val instantiated = Implied.instantiatedType(r, e)
+    if (instantiated >= 0) {
+      val result = Expressions.ownedResultParameterOf(r, e)
+      if (result >= 0) {
+        val kind: Z = if (Derived.isA(r, instantiated, Cls.Feature)) Cls.Subsetting else Cls.FeatureTyping
+        Implied.addImplicitGeneralType(r = r, g = result, kind = kind, general = instantiated)
+      }
+    }
+  }
+
+  /** TransitionUsageAdapter.computeSource: with no owned membership, or a parameter membership first, a new
+    * membership of the previous feature becomes the first owned relationship; a first membership with no member
+    * element gets the previous feature. */
+  def computeTransitionSource(r: Resolver, t: Z): Unit = {
+    val ms = Derived.ownedMemberships(r, t)
+    if (ms.isEmpty || Derived.isA(r, ms(0), Cls.ParameterMembership)) {
+      val source = Usages.previousFeature(r, t)
+      val m = r.md.newElement(Cls.Membership, -1)
+      r.md.setRefs(m, Feat.Membership_memberElement, if (source >= 0) ISZ(Ref.Known(source)) else ISZ())
+      r.md.insertChild(parent = t, feature = Feat.Element_ownedRelationship, position = 0, child = m)
+    } else if (Derived.memberElement(r, ms(0)) < 0) {
+      val source = Usages.previousFeature(r, t)
+      r.md.setRefs(ms(0), Feat.Membership_memberElement, if (source >= 0) ISZ(Ref.Known(source)) else ISZ())
+    }
   }
 
   /** TypeUtil.getImplicitGeneralTypesFor (Implied). */

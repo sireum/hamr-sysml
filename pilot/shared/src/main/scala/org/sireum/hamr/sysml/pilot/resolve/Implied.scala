@@ -212,7 +212,8 @@ object Implied {
 
   /** computeImplicitGeneralTypes, by the adapter's override: AcceptActionUsageAdapter's only computes its
     * redefinitions (which adds its default general types first); OperatorExpressionAdapter's adds the operator's
-    * function; FeatureAdapter computes its redefinitions first. TO DO (step 5c): the overrides of ConstraintUsage,
+    * function; ConstraintUsageAdapter's adds a requirement constraint's kind first, and its checked constraint and
+    * performance kinds after; FeatureAdapter computes its redefinitions first. TO DO (step 5c): the overrides of
     * FlowEnd, SatisfyRequirementUsage, SendActionUsage, TerminateActionUsage and TriggerInvocationExpression. */
   def computeImplicitGeneralTypes(r: Resolver, g: Z): Unit = {
     if (Adapters.adapterIs(r, g, Cls.AcceptActionUsage)) {
@@ -227,10 +228,38 @@ object Implied {
         case _ =>
       }
     }
+    val constraint = Adapters.adapterIs(r, g, Cls.ConstraintUsage)
+    if (constraint) {
+      // ConstraintUsageAdapter: a requirement's constraint subsets the library feature for its kind, first
+      val m = Derived.owningRelationship(r, g)
+      if (Derived.isA(r, m, Cls.RequirementConstraintMembership)) {
+        Inheritance.enumName(ISZ("assumption", "requirement"),
+          Inheritance.enumLiteral(r, m, Feat.RequirementConstraintMembership_kind)) match {
+          case Some(kind) => addDefaultGeneralTypeOfKind(r, g, kind)
+          case _ =>
+        }
+      }
+    }
     if (Adapters.adapterIs(r, g, Cls.Feature)) {
       addComputedRedefinitions(r, g, -1)
     }
     typeComputeImplicitGeneralTypes(r, g)
+    if (constraint) {
+      // ConstraintUsageAdapter: then a checked constraint's and the performance kinds that apply
+      val o = Derived.owningType(r, g)
+      if (Derived.bool(r, g, Feat.Feature_isComposite) && (Derived.isA(r, o, Cls.ItemDefinition) || Derived.isA(r, o, Cls.ItemUsage))) {
+        addDefaultGeneralTypeOfKind(r, g, "checkedConstraint")
+      }
+      if (isStructureOwnedComposite(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, "ownedPerformance")
+      }
+      if (isBehaviorOwnedComposite(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, "subperformance")
+      }
+      if (isBehaviorOwned(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, "enclosedPerformance")
+      }
+    }
   }
 
   /** TypeAdapter.computeImplicitGeneralTypes: once, unless the type is conjugated. */
@@ -269,10 +298,9 @@ object Implied {
       }
     } else if (a == Cls.ActionUsage) {
       addDefaultGeneralTypeFrom(r, g, up)
-      if (isActionOwnedComposite(r, g)) {
-        addDefaultGeneralTypeOfKind(r, g, "subaction")
-      } else if (isPartOwnedComposite(r, g)) {
-        addDefaultGeneralTypeOfKind(r, g, "ownedAction")
+      subactionType(r, g) match {
+        case Some(kind) => addDefaultGeneralTypeOfKind(r, g, kind)
+        case _ =>
       }
       // from StepAdapter
       addPerformanceKind(r, g)
@@ -371,6 +399,32 @@ object Implied {
     } else {
       typeAddDefaultGeneralType(r, g)
     }
+  }
+
+  /** getSubactionType, by the adapter's override: StateUsageAdapter's (an exclusive state, or a substate, of a
+    * state definition or usage that is not or is parallel), else ActionUsageAdapter's (an action owned composite
+    * is a subaction, a part owned composite an owned action). */
+  def subactionType(r: Resolver, g: Z): Option[String] = {
+    if (Adapters.adapterIs(r, g, Cls.StateUsage)) {
+      if (isSubstateUsage(r, g, F)) {
+        return Some("exclusiveState")
+      } else if (isSubstateUsage(r, g, T)) {
+        return Some("substate")
+      }
+    }
+    return if (isActionOwnedComposite(r, g)) Some("subaction")
+      else if (isPartOwnedComposite(r, g)) Some("ownedAction")
+      else None()
+  }
+
+  /** StateUsage.isSubstateUsage: composite, owned by a state definition or usage whose isParallel is the given one,
+    * and not through a state subaction membership. */
+  def isSubstateUsage(r: Resolver, s: Z, isParallel: B): B = {
+    val o = Derived.owningType(r, s)
+    val parallelOk = (Derived.isA(r, o, Cls.StateDefinition) && Derived.bool(r, o, Feat.StateDefinition_isParallel) == isParallel) ||
+      (Derived.isA(r, o, Cls.StateUsage) && Derived.bool(r, o, Feat.StateUsage_isParallel) == isParallel)
+    return Derived.bool(r, s, Feat.Feature_isComposite) && o >= 0 && parallelOk &&
+      !Derived.isA(r, Derived.owningRelationship(r, s), Cls.StateSubactionMembership)
   }
 
   /** StepAdapter's performance kinds, as ActionUsageAdapter and FlowUsageAdapter add them: the first that applies. */
@@ -490,12 +544,15 @@ object Implied {
     }
   }
 
-  /** FeatureAdapter.addDefaultGeneralType */
+  /** FeatureAdapter.addDefaultGeneralType: an owned cross feature's specializations, the type's, the bound value
+    * subsetting, the participant subsetting and the crossing specialization (Features). */
   def featureAddDefaultGeneralType(r: Resolver, g: Z): Unit = {
-    // TO DO (step 5b): addOwnedCrossFeatureSpecialization, addBoundValueSubsetting and addCrossingSpecialization,
-    // which create features (FeatureUtil.chainFeatures)
+    // before the type's: the default supertype depends on the typings
+    Features.addOwnedCrossFeatureSpecialization(r, g)
     typeAddDefaultGeneralType(r, g)
+    Features.addBoundValueSubsetting(r, g)
     addParticipantSubsetting(r, g)
+    Features.addCrossingSpecialization(r, g)
   }
 
   /** TypeAdapter.addDefaultGeneralType: the base types (from semantic metadata), then the default supertype. */

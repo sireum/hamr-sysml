@@ -626,8 +626,15 @@ object Inheritance {
       return if (Derived.owningType(r, f) == typ) for (x <- ownedFeatures(r, typ) if Derived.bool(r, x, Feat.Feature_isEnd)) yield x
         else endFeatureOf(r, typ)
     } else if (isConstructorResult(r, Derived.owningType(r, f))) {
-      // TO DO (phase 2 step 5c): another type's: the public features of the instantiated type
-      return if (Derived.owningType(r, f) == typ) ownedFeatures(r, typ) else ISZ()
+      // getConstructorRelevantFeatures: the result's own features; of the instantiated type, its public features
+      val o = Derived.owningType(r, f)
+      if (o == typ) {
+        return ownedFeatures(r, typ)
+      }
+      val instantiated = Implied.instantiatedType(r, Derived.owningNamespace(r, o))
+      return if (typ != instantiated) ISZ()
+        else for (x <- featureOf(r, instantiated)
+                  if Derived.visibility(r, Derived.owningRelationship(r, x)) == VisibilityKind.PUBLIC) yield x
     } else if (isParameter(r, f)) {
       if (isResultParameter(r, f)) {
         val p = resultParameterOf(r, typ)
