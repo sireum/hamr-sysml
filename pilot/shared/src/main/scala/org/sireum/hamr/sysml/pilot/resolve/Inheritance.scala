@@ -37,7 +37,8 @@
 package org.sireum.hamr.sysml.pilot.resolve
 
 import org.sireum._
-import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat, VisibilityKind}
+import org.sireum.hamr.sysml.kerml.model.Value
+import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat, TransitionFeatureKind, VisibilityKind}
 
 object Inheritance {
 
@@ -327,6 +328,79 @@ object Inheritance {
     return for (f <- featureOf(r, t) if r.md.value(f, Feat.Feature_direction).nonEmpty) yield f
   }
 
+  // ---------------------------------------------------------------- types (FeatureAdapter)
+
+  /** Feature.type (FeatureAdapter.getAllTypes, cached until the feature's caches are cleared): its types and those
+    * of its typing features, without the ones another of them specializes. */
+  def typesOf(r: Resolver, f: Z): ISZ[Z] = {
+    r.typesCache.get(f) match {
+      case Some(ts) => return ts
+      case _ =>
+    }
+    var types = collectTypes(r, f, Scopes.newSet)
+    // removeRedundantTypes, from the last
+    var i = types.size - 1
+    while (i >= 0) {
+      val typ = types(i)
+      if (ops.ISZOps(types).exists((o: Z) => o != typ && Transform.specializes(r = r, sub = o, sup = typ, visited = Scopes.newSet))) {
+        types = ops.ISZOps(types).slice(0, i) ++ ops.ISZOps(types).slice(i + 1, types.size)
+      }
+      i = i - 1
+    }
+    r.typesCache = r.typesCache + f ~> types
+    return types
+  }
+
+  /** FeatureAdapter.getTypes: after the implicit general types are computed, the owned typings' types and the
+    * implied typings, then the types of each typing feature not visited. */
+  def collectTypes(r: Resolver, f: Z, visited: ZSet): ISZ[Z] = {
+    visited.add(f)
+    Implied.computeImplicitGeneralTypes(r, f)
+    var out = ISZ[Z]()
+    for (x <- Implied.ownedTypingTypes(r, f) if x >= 0) {
+      out = out :+ x
+    }
+    out = out ++ Implied.implicitGeneralTypesOfKind(r, f, Cls.FeatureTyping)
+    for (tf <- typingFeatures(r, f) if tf >= 0 && !visited.contains(tf)) {
+      out = out ++ collectTypes(r, tf, visited)
+    }
+    return out
+  }
+
+  /** Feature.typingFeatures: unless conjugated, its subsetted features that are not crossed, then its last chaining
+    * feature; if conjugated, its original type if a feature. */
+  def typingFeatures(r: Resolver, f: Z): ISZ[Z] = {
+    val conjugator = Derived.ownedConjugator(r, f)
+    if (conjugator >= 0) {
+      val original = r.refValue(conjugator, Feat.Conjugation_originalType)
+      return if (Derived.isA(r, original, Cls.Feature)) ISZ(original) else ISZ()
+    }
+    var out = subsettedNotCrossedFeatures(r, f)
+    val chaining = Usages.chainingFeaturesOf(r, f)
+    if (chaining.nonEmpty && !ops.ISZOps(out).contains(chaining(chaining.size - 1))) {
+      out = out :+ chaining(chaining.size - 1)
+    }
+    return out
+  }
+
+  /** FeatureAdapter.getSubsettedNotCrossedFeatures: after the implicit general types are computed, the subsetted
+    * features of the owned subsettings that are not cross subsettings, then the implied subsettings, reference
+    * subsettings and redefinitions. */
+  def subsettedNotCrossedFeatures(r: Resolver, f: Z): ISZ[Z] = {
+    Implied.computeImplicitGeneralTypes(r, f)
+    var out = ISZ[Z]()
+    for (s <- Derived.ownedSpecializations(r, f)
+         if Derived.isA(r, s, Cls.Subsetting) && !Derived.isA(r, s, Cls.CrossSubsetting)) {
+      val x = r.refValue(s, Feat.Subsetting_subsettedFeature)
+      if (x >= 0) {
+        out = out :+ x
+      }
+    }
+    return out ++ Implied.implicitGeneralTypesOnly(r, f, Cls.Subsetting) ++
+      Implied.implicitGeneralTypesOnly(r, f, Cls.ReferenceSubsetting) ++
+      Implied.implicitGeneralTypesOnly(r, f, Cls.Redefinition)
+  }
+
   // ---------------------------------------------------------------- parameters
 
   /** FeatureUtil.isParameter: a directed feature of a behavior or step. */
@@ -389,9 +463,14 @@ object Inheritance {
 
   // ---------------------------------------------------------------- computed redefinitions (FeatureAdapter)
 
-  /** FeatureAdapter.isComputeRedefinitions */
+  /** isComputeRedefinitions, by the adapter's override: ActionUsageAdapter's (a state's or transition's action: the
+    * flag alone), else FeatureAdapter's. */
   def isComputeRedefinitions(r: Resolver, f: Z): B = {
     val s = Implied.state(r, f)
+    if (Adapters.adapterIs(r, f, Cls.ActionUsage) && redefinedActionFeature(r, f).nonEmpty) {
+      // ActionUsageAdapter: a state's or transition's action always gets its redefinition (the flag alone)
+      return s.computeRedefinitions
+    }
     val o = Derived.owningType(r, f)
     return s.addAllowed && s.computeRedefinitions &&
       (!(Derived.isA(r, o, Cls.InvocationExpression) || isConstructorResult(r, o)) || ownedRedefinitionsEmpty(r, f))
@@ -441,9 +520,106 @@ object Inheritance {
     }
   }
 
+  val relevantFeaturesOverrides: ISZ[Z] = ISZ(Cls.ActionUsage, Cls.Expression, Cls.Multiplicity, Cls.RequirementUsage,
+    Cls.Feature)
+
+  /** getRelevantFeatures, by the adapter's override. */
+  def relevantFeatures(r: Resolver, f: Z, typ: Z): ISZ[Z] = {
+    return relevantFeaturesFrom(r = r, f = f, typ = typ, from = Adapters.adapterClassOf(r.md.classOf(f)))
+  }
+
+  /** getRelevantFeatures as the first override from adapter class from up: ActionUsageAdapter's (a state's or
+    * transition's action: itself in its owning type, else the library feature for its kind), ExpressionAdapter's (a
+    * transition guard: itself, else TransitionPerformance::guard; none for an expression owned by a feature value),
+    * MultiplicityAdapter's (none), RequirementUsageAdapter's (an objective: the owned objective of its owning type,
+    * else the objective of a case), else FeatureAdapter's. A missing one is -1, as the pilot's null. */
+  def relevantFeaturesFrom(r: Resolver, f: Z, typ: Z, from: Z): ISZ[Z] = {
+    val a = Adapters.overridingFrom(from, relevantFeaturesOverrides)
+    val o = Derived.owningType(r, f)
+    if (a == Cls.ActionUsage) {
+      redefinedActionFeature(r, f) match {
+        case Some(n) => return if (typ == o) ISZ(f) else ISZ(Implied.libraryType(r, ISZ(n)))
+        case _ => return relevantFeaturesFrom(r = r, f = f, typ = typ, from = Adapters.parentOf(a))
+      }
+    } else if (a == Cls.Expression) {
+      if (isTransitionGuard(r, f)) {
+        return if (typ == o) ISZ(f) else ISZ(Implied.libraryType(r, ISZ(expressionGuardFeature)))
+      } else if (Derived.isA(r, o, Cls.FeatureValue)) {
+        return ISZ()
+      }
+      return relevantFeaturesFrom(r = r, f = f, typ = typ, from = Adapters.parentOf(a))
+    } else if (a == Cls.Multiplicity) {
+      return ISZ()
+    } else if (a == Cls.RequirementUsage) {
+      if (Derived.isA(r, Derived.owningRelationship(r, f), Cls.ObjectiveMembership)) {
+        return if (typ == o) ISZ(ownedObjectiveRequirementOf(r, typ)) else ISZ(objectiveRequirementOf(r, typ))
+      }
+      return relevantFeaturesFrom(r = r, f = f, typ = typ, from = Adapters.parentOf(a))
+    }
+    return featureRelevantFeatures(r, f, typ)
+  }
+
+  /** ExpressionAdapter.EXPRESSION_GUARD_FEATURE */
+  val expressionGuardFeature: String = "TransitionPerformances::TransitionPerformance::guard"
+
+  /** ExpressionUtil.isTransitionGuard: owned through a transition feature membership of kind guard. */
+  def isTransitionGuard(r: Resolver, e: Z): B = {
+    val m = Derived.owningRelationship(r, e)
+    return Derived.isA(r, m, Cls.TransitionFeatureMembership) &&
+      enumLiteral(r, m, Feat.TransitionFeatureMembership_kind) == TransitionFeatureKind.GUARD
+  }
+
+  /** An enum attribute's literal number (-1: none). */
+  @pure def enumLiteral(r: Resolver, g: Z, f: Z): Z = {
+    r.md.value(g, f) match {
+      case Some(v: Value.Enum) => return v.literal
+      case _ => return -1
+    }
+  }
+
+  /** ActionUsageAdapter.getRedefinedFeature: for an action owned through a state subaction membership or a
+    * transition feature membership, the library feature for its kind (entry, do, exit; trigger, guard, effect). */
+  def redefinedActionFeature(r: Resolver, f: Z): Option[String] = {
+    val m = Derived.owningRelationship(r, f)
+    val kind: Option[String] =
+      if (Derived.isA(r, m, Cls.StateSubactionMembership))
+        enumName(ISZ("entry", "do", "exit"), enumLiteral(r, m, Feat.StateSubactionMembership_kind))
+      else if (Derived.isA(r, m, Cls.TransitionFeatureMembership))
+        enumName(ISZ("trigger", "guard", "effect"), enumLiteral(r, m, Feat.TransitionFeatureMembership_kind))
+      else None()
+    kind match {
+      case Some(k) => return Adapters.defaultSupertypeFor(r.md.classOf(f), k)
+      case _ => return None()
+    }
+  }
+
+  @strictpure def enumName(names: ISZ[String], literal: Z): Option[String] =
+    if (0 <= literal && literal < names.size) Some(names(literal)) else None()
+
+  /** UsageUtil.getOwnedObjectiveRequirementOf: of the type (a feature's target), the first owned feature through an
+    * objective membership. */
+  def ownedObjectiveRequirementOf(r: Resolver, t0: Z): Z = {
+    val t: Z = if (Derived.isA(r, t0, Cls.Feature)) Naming.basicFeatureOf(r, t0) else t0
+    for (m <- Derived.ownedMemberships(r, t) if Derived.isA(r, m, Cls.ObjectiveMembership)) {
+      return Derived.ownedMemberFeature(r, m)
+    }
+    return -1
+  }
+
+  /** UsageUtil.getObjectiveRequirementOf: of a case definition or usage (a feature's target), the first feature
+    * through an objective membership, owned or inherited. */
+  def objectiveRequirementOf(r: Resolver, t0: Z): Z = {
+    val t: Z = if (Derived.isA(r, t0, Cls.Feature)) Naming.basicFeatureOf(r, t0) else t0
+    if (!(Derived.isA(r, t, Cls.CaseDefinition) || Derived.isA(r, t, Cls.CaseUsage))) {
+      return -1
+    }
+    val fs = Usages.featuresByMembershipIn(r, t, Cls.ObjectiveMembership)
+    return if (fs.isEmpty) -1 else fs(0)
+  }
+
   /** FeatureAdapter.getRelevantFeatures: an end's ends, a constructor result's features, a parameter's
     * parameters; else none. */
-  def relevantFeatures(r: Resolver, f: Z, typ: Z): ISZ[Z] = {
+  def featureRelevantFeatures(r: Resolver, f: Z, typ: Z): ISZ[Z] = {
     if (typ < 0) {
       return ISZ()
     } else if (Derived.bool(r, f, Feat.Feature_isEnd)) {

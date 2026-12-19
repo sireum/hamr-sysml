@@ -34,7 +34,7 @@ package org.sireum.hamr.sysml.pilot.resolve
 
 import org.sireum._
 import org.sireum.hamr.sysml.kerml.model.{ClassTable, Value}
-import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat, Metamodel}
+import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat, Metamodel, PortionKind, StateSubactionKind, TransitionFeatureKind}
 
 /** The state of a type's adapter that implicit general types keep: the general types by kind (a specialization
   * class; in the order kinds were first added), and its flags: whether they are computed
@@ -63,7 +63,12 @@ object Adapters {
   /** The override of a virtual method that applies to element g: the first adapter class, from g's own up the
     * adapter classes' hierarchy, among those that override it (cs); -1 if none. */
   @pure def overriding(r: Resolver, g: Z, cs: ISZ[Z]): Z = {
-    var a = adapterClassOf(r.md.classOf(g))
+    return overridingFrom(adapterClassOf(r.md.classOf(g)), cs)
+  }
+
+  /** The first adapter class among cs from adapter class from up its hierarchy; -1 if none. */
+  @pure def overridingFrom(from: Z, cs: ISZ[Z]): Z = {
+    var a = from
     while (a >= 0) {
       if (ops.ISZOps(cs).contains(a)) {
         return a
@@ -71,6 +76,11 @@ object Adapters {
       a = adapterParent.get(a).getOrElse(-1)
     }
     return -1
+  }
+
+  /** The parent of adapter class a (-1: none), where a super call goes. */
+  @pure def parentOf(a: Z): Z = {
+    return adapterParent.get(a).getOrElse(-1)
   }
 
   /** Whether g's adapter is an instance of adapter class a. */
@@ -200,10 +210,15 @@ object Implied {
     return out
   }
 
-  /** computeImplicitGeneralTypes, by the adapter's override: FeatureAdapter computes its redefinitions first.
-    * TO DO (step 5c): the overrides of AcceptActionUsage, ConstraintUsage, FlowEnd, OperatorExpression,
-    * SatisfyRequirementUsage, SendActionUsage, TerminateActionUsage and TriggerInvocationExpression. */
+  /** computeImplicitGeneralTypes, by the adapter's override: AcceptActionUsageAdapter's only computes its
+    * redefinitions (which adds its default general types first); OperatorExpressionAdapter's adds the operator's
+    * function; FeatureAdapter computes its redefinitions first. TO DO (step 5c): the overrides of ConstraintUsage,
+    * FlowEnd, SatisfyRequirementUsage, SendActionUsage, TerminateActionUsage and TriggerInvocationExpression. */
   def computeImplicitGeneralTypes(r: Resolver, g: Z): Unit = {
+    if (Adapters.adapterIs(r, g, Cls.AcceptActionUsage)) {
+      addComputedRedefinitions(r, g, -1)
+      return
+    }
     if (Adapters.adapterIs(r, g, Cls.OperatorExpression)) {
       // OperatorExpressionAdapter: typed by the operator's library function
       operator(r, g) match {
@@ -226,18 +241,124 @@ object Implied {
     }
   }
 
-  /** addDefaultGeneralType, by the adapter's override: ReferenceUsage's, Usage's, InvocationExpression's,
-    * Expression's, Feature's, else Type's. TO DO (step 5c): the other adapters that override it. */
+  /** The adapter classes that override addDefaultGeneralType. */
+  val addDefaultOverrides: ISZ[Z] = ISZ(Cls.AcceptActionUsage, Cls.ActionUsage, Cls.ConcernUsage, Cls.ConnectionUsage,
+    Cls.ExhibitStateUsage, Cls.Expression, Cls.Feature, Cls.Flow, Cls.FlowUsage, Cls.IfActionUsage,
+    Cls.IncludeUseCaseUsage, Cls.InvocationExpression, Cls.OccurrenceDefinition, Cls.OccurrenceUsage,
+    Cls.PerformActionUsage, Cls.PortUsage, Cls.ReferenceUsage, Cls.RenderingUsage, Cls.SuccessionAsUsage, Cls.Usage,
+    Cls.ViewUsage)
+
+  /** addDefaultGeneralType, by the adapter's override. */
   def addDefaultGeneralType(r: Resolver, g: Z): Unit = {
-    val a = Adapters.overriding(r, g, ISZ(Cls.InvocationExpression, Cls.Expression, Cls.ReferenceUsage, Cls.Usage,
-      Cls.Feature))
-    if (a == Cls.ReferenceUsage) {
-      referenceUsageAddDefaultGeneralType(r, g)
+    addDefaultGeneralTypeFrom(r, g, Adapters.adapterClassOf(r.md.classOf(g)))
+  }
+
+  /** addDefaultGeneralType as the first override from adapter class from up (a super call starts at the overriding
+    * class's parent; TypeAdapter's at the top). */
+  def addDefaultGeneralTypeFrom(r: Resolver, g: Z, from: Z): Unit = {
+    val a = Adapters.overridingFrom(from, addDefaultOverrides)
+    val up = Adapters.parentOf(a)
+    val o = Derived.owningType(r, g)
+    if (a == Cls.AcceptActionUsage) {
+      // a transition's trigger action redefines TransitionAction::accepter instead
+      val m = Derived.owningRelationship(r, g)
+      val isTrigger = Derived.isA(r, m, Cls.TransitionFeatureMembership) &&
+        Inheritance.enumLiteral(r, m, Feat.TransitionFeatureMembership_kind) == TransitionFeatureKind.TRIGGER
+      if (!isTrigger) {
+        addDefaultGeneralTypeFrom(r, g, up)
+      }
+    } else if (a == Cls.ActionUsage) {
+      addDefaultGeneralTypeFrom(r, g, up)
+      if (isActionOwnedComposite(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, "subaction")
+      } else if (isPartOwnedComposite(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, "ownedAction")
+      }
+      // from StepAdapter
+      addPerformanceKind(r, g)
+    } else if (a == Cls.ConcernUsage) {
+      addDefaultGeneralTypeFrom(r, g, up)
+      val sub = Derived.bool(r, g, Feat.Feature_isComposite) &&
+        (Derived.isA(r, o, Cls.RequirementDefinition) || Derived.isA(r, o, Cls.RequirementUsage)) &&
+        !Derived.isA(r, Derived.owningRelationship(r, g), Cls.RequirementConstraintMembership)
+      if (sub) {
+        addDefaultGeneralTypeOfKind(r, g, "subrequirement")
+      }
+    } else if (a == Cls.ConnectionUsage || a == Cls.RenderingUsage || a == Cls.ViewUsage) {
+      addDefaultGeneralTypeFrom(r, g, up)
+      if (isSubitem(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, "subpart")
+      }
+    } else if (a == Cls.ExhibitStateUsage || a == Cls.IncludeUseCaseUsage || a == Cls.PerformActionUsage) {
+      addDefaultGeneralTypeFrom(r, g, up)
+      // ActionUsageAdapter.isPerformedAction
+      if (Derived.isA(r, o, Cls.PartDefinition) || Derived.isA(r, o, Cls.PartUsage)) {
+        addDefaultGeneralTypeOfKind(r, g, "performedAction")
+      }
+    } else if (a == Cls.Flow) {
+      addDefaultGeneralTypeFrom(r, g, up)
+      if (isStructureOwnedComposite(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, "ownedPerformance")
+      }
+      if (isBehaviorOwnedComposite(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, "subperformance")
+      }
+      if (isBehaviorOwned(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, "enclosedPerformance")
+      }
+    } else if (a == Cls.FlowUsage) {
+      addDefaultGeneralTypeFrom(r, g, up)
+      if (isSuboccurrence(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, "suboccurrence")
+      }
+      addPortionKind(r, g)
+      if (isActionOwnedComposite(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, "subaction")
+      } else if (isPartOwnedComposite(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, "ownedAction")
+      }
+      addPerformanceKind(r, g)
+    } else if (a == Cls.IfActionUsage) {
+      addDefaultGeneralTypeFrom(r, g, up)
+      // isIfThenElse: an else action (the third owned parameter, an action usage)
+      val ps = Inheritance.ownedParametersOf(r, g)
+      if (ps.size > 2 && Derived.isA(r, ps(2), Cls.ActionUsage)) {
+        addDefaultGeneralTypeOfKind(r, g, "ifThenElse")
+      }
+    } else if (a == Cls.OccurrenceDefinition) {
+      addDefaultGeneralTypeFrom(r, g, up)
+      if (Derived.bool(r, g, Feat.OccurrenceDefinition_isIndividual)) {
+        addDefaultGeneralTypeOfKind(r, g, "life")
+      }
+    } else if (a == Cls.OccurrenceUsage) {
+      addDefaultGeneralTypeFrom(r, g, up)
+      if (hasDataType(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, "dataValue")
+      }
+      if (hasStructureType(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, if (isSubobject(r, g)) "subobject" else "object")
+      } else if (isSuboccurrence(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, "suboccurrence")
+      }
+      addPortionKind(r, g)
+    } else if (a == Cls.PortUsage) {
+      addDefaultGeneralTypeFrom(r, g, up)
+      if (isStructureOwnedComposite(r, g)) {
+        addDefaultGeneralTypeOfKind(r, g, "subobject")
+      }
+    } else if (a == Cls.ReferenceUsage) {
+      if (referenceUsageAddDefaultGeneralType(r, g)) {
+        addDefaultGeneralTypeFrom(r, g, up)
+      }
+    } else if (a == Cls.SuccessionAsUsage) {
+      addDefaultGeneralTypeFrom(r, g, up)
+      addDecisionMergeSpecializations(r, g)
     } else if (a == Cls.Usage) {
-      usageAddDefaultGeneralType(r, g)
+      usageAddVariationTyping(r, g)
+      addDefaultGeneralTypeFrom(r, g, up)
     } else if (a == Cls.InvocationExpression) {
       // InvocationExpressionAdapter: as an expression, then specialized by what it instantiates
-      expressionAddDefaultGeneralType(r, g)
+      addDefaultGeneralTypeFrom(r, g, up)
       val it = instantiatedType(r, g)
       if (it >= 0) {
         val kind: Z = if (Derived.isA(r, it, Cls.Feature)) Cls.Subsetting else Cls.FeatureTyping
@@ -252,11 +373,63 @@ object Implied {
     }
   }
 
+  /** StepAdapter's performance kinds, as ActionUsageAdapter and FlowUsageAdapter add them: the first that applies. */
+  def addPerformanceKind(r: Resolver, g: Z): Unit = {
+    if (isStructureOwnedComposite(r, g)) {
+      addDefaultGeneralTypeOfKind(r, g, "ownedPerformance")
+    } else if (isBehaviorOwnedComposite(r, g)) {
+      addDefaultGeneralTypeOfKind(r, g, "subperformance")
+    } else if (isBehaviorOwned(r, g)) {
+      addDefaultGeneralTypeOfKind(r, g, "enclosedPerformance")
+    }
+  }
+
+  /** OccurrenceUsageAdapter's (and FlowUsageAdapter's) portion kinds: snapshot or timeslice. */
+  def addPortionKind(r: Resolver, g: Z): Unit = {
+    val k = Inheritance.enumLiteral(r, g, Feat.OccurrenceUsage_portionKind)
+    if (k == PortionKind.SNAPSHOT) {
+      addDefaultGeneralTypeOfKind(r, g, "snapshot")
+    } else if (k == PortionKind.TIMESLICE) {
+      addDefaultGeneralTypeOfKind(r, g, "timeslice")
+    }
+  }
+
+  /** SuccessionAsUsageAdapter: a succession from a decision node specializes the chain of the node and its decision
+    * feature; one to a merge node, the chain of the node and its merge feature (UsageUtil.getSourceOf and
+    * getTargetOf: an end's referenced feature, else the source or target feature). */
+  def addDecisionMergeSpecializations(r: Resolver, g: Z): Unit = {
+    val ends = ownedEndFeatures(r, g)
+    val source: Z =
+      if (ends.nonEmpty && Naming.ownedReferenceSubsetting(r, ends(0)) >= 0)
+        r.refValue(Naming.ownedReferenceSubsetting(r, ends(0)), Feat.ReferenceSubsetting_referencedFeature)
+      else Usages.sourceFeature(r, g)
+    if (Derived.isA(r, source, Cls.DecisionNode)) {
+      addDecisionMergeChain(r = r, g = g, node = source, kind = "decision")
+    }
+    val target: Z =
+      if (ends.size > 1 && Naming.ownedReferenceSubsetting(r, ends(1)) >= 0)
+        r.refValue(Naming.ownedReferenceSubsetting(r, ends(1)), Feat.ReferenceSubsetting_referencedFeature)
+      else Usages.targetFeature(r, g)
+    if (Derived.isA(r, target, Cls.MergeNode)) {
+      addDecisionMergeChain(r = r, g = g, node = target, kind = "merge")
+    }
+  }
+
+  def addDecisionMergeChain(r: Resolver, g: Z, node: Z, kind: String): Unit = {
+    Adapters.defaultSupertypeFor(r.md.classOf(g), kind) match {
+      case Some(n) =>
+        val chain = Usages.chainFeatures(r, ISZ(node, libraryType(r, ISZ(n))))
+        addImplicitGeneralType(r = r, g = g, kind = specializationEClass(r, g), general = chain)
+      case _ =>
+    }
+  }
+
   /** ReferenceUsageAdapter.addDefaultGeneralType: a transition's payload parameter subsets the chain of its trigger
     * action and that action's payload parameter, and takes that parameter's declared name (and nothing else); the
     * first two ends of a succession as usage, without a reference subsetting, reference its source and target
-    * features; then as a usage. (The pilot sets a declared name that is null; here a missing name is not set.) */
-  def referenceUsageAddDefaultGeneralType(r: Resolver, g: Z): Unit = {
+    * features; whether to go on as a usage (the super call). (The pilot sets a declared name that is null; here a
+    * missing name is not set.) */
+  def referenceUsageAddDefaultGeneralType(r: Resolver, g: Z): B = {
     val typ = Derived.owningType(r, g)
     if (Derived.isA(r, typ, Cls.TransitionUsage)) {
       if (g == Usages.payloadParameterOf(r, typ)) {
@@ -268,7 +441,7 @@ object Implied {
             case Some(n) => r.md.setValue(g, Feat.Element_declaredName, Value.Str(n))
             case _ =>
           }
-          return
+          return F
         }
       }
     } else if (Derived.isA(r, typ, Cls.SuccessionAsUsage)) {
@@ -284,12 +457,12 @@ object Implied {
         }
       }
     }
-    usageAddDefaultGeneralType(r, g)
+    return T
   }
 
-  /** UsageAdapter.addDefaultGeneralType: a variant is typed by its owning variation definition, or subsets its
-    * owning variation usage; then as a feature. */
-  def usageAddDefaultGeneralType(r: Resolver, g: Z): Unit = {
+  /** UsageAdapter.addVariationTyping: a variant is typed by its owning variation definition, or subsets its owning
+    * variation usage. */
+  def usageAddVariationTyping(r: Resolver, g: Z): Unit = {
     if (Usages.isVariant(r, g)) {
       val definition = Usages.owningVariationDefinitionFor(r, g)
       if (definition >= 0) {
@@ -301,7 +474,6 @@ object Implied {
         }
       }
     }
-    featureAddDefaultGeneralType(r, g)
   }
 
   /** ExpressionAdapter.addDefaultGeneralType: as a feature, then the performance kinds that apply. */
@@ -360,15 +532,96 @@ object Implied {
     return ISZ()
   }
 
-  /** getDefaultSupertype, by the adapter's override: FeatureAdapter's chooses the kind by the feature's types and
-    * place; TypeAdapter's is "base". TO DO (step 5c): the 31 other adapters that override it. */
+  /** The adapter classes that override getDefaultSupertype. */
+  val defaultSupertypeOverrides: ISZ[Z] = ISZ(Cls.ActionUsage, Cls.AssertConstraintUsage, Cls.Association,
+    Cls.ConcernUsage, Cls.ConnectionDefinition, Cls.ConnectionUsage, Cls.Connector, Cls.ConstraintUsage,
+    Cls.EventOccurrenceUsage, Cls.Expression, Cls.Feature, Cls.Flow, Cls.FlowDefinition, Cls.FlowUsage, Cls.InvariantClass,
+    Cls.ItemUsage, Cls.MetadataFeature, Cls.MetadataUsage, Cls.Multiplicity, Cls.OccurrenceUsage, Cls.PartUsage,
+    Cls.PortUsage, Cls.RenderingUsage, Cls.RequirementUsage, Cls.SatisfyRequirementUsage, Cls.Step,
+    Cls.TransitionUsage, Cls.ViewpointUsage, Cls.ViewUsage)
+
+  /** getDefaultSupertype, by the adapter's override: the default supertype's qualified name for the kind the
+    * override chooses (ImplicitGeneralizationMap, by g's implementation class). */
   def defaultSupertype(r: Resolver, g: Z): Option[String] = {
+    return defaultSupertypeFrom(r, g, Adapters.adapterClassOf(r.md.classOf(g)))
+  }
+
+  /** getDefaultSupertype as the first override from adapter class from up (a super call starts at the overriding
+    * class's parent). */
+  def defaultSupertypeFrom(r: Resolver, g: Z, from: Z): Option[String] = {
     val c = r.md.classOf(g)
-    val a = Adapters.overriding(r, g, ISZ(Cls.Expression, Cls.Step, Cls.Feature))
-    if (a == Cls.Expression) {
-      return Adapters.defaultSupertypeFor(c, "base")
-    }
-    if (a == Cls.Step) {
+    val a = Adapters.overridingFrom(from, defaultSupertypeOverrides)
+    val o = Derived.owningType(r, g)
+    val composite = Derived.bool(r, g, Feat.Feature_isComposite)
+    if (a == Cls.PartUsage) {
+      val isActor = Derived.isA(r, Derived.owningRelationship(r, g), Cls.ActorMembership)
+      val isStakeholder = Derived.isA(r, Derived.owningRelationship(r, g), Cls.StakeholderMembership)
+      val inRequirement = Derived.isA(r, o, Cls.RequirementDefinition) || Derived.isA(r, o, Cls.RequirementUsage)
+      if (isActor && inRequirement) {
+        return Adapters.defaultSupertypeFor(c, "requirementActor")
+      } else if (isStakeholder && inRequirement) {
+        return Adapters.defaultSupertypeFor(c, "requirementStakeholder")
+      } else if (isActor && (Derived.isA(r, o, Cls.CaseDefinition) || Derived.isA(r, o, Cls.CaseUsage))) {
+        return Adapters.defaultSupertypeFor(c, "caseActor")
+      }
+      return defaultSupertypeFrom(r, g, Adapters.parentOf(Cls.PartUsage))
+    } else if (a == Cls.EventOccurrenceUsage) {
+      return if (isSuboccurrence(r, g)) Adapters.defaultSupertypeFor(c, "suboccurrence")
+        else defaultSupertypeFrom(r, g, Adapters.parentOf(Cls.EventOccurrenceUsage))
+    } else if (a == Cls.ItemUsage) {
+      return Adapters.defaultSupertypeFor(c, if (isSubitem(r, g)) "subitem" else "base")
+    } else if (a == Cls.PortUsage) {
+      val kind: String =
+        if (Derived.isA(r, o, Cls.PartDefinition) || Derived.isA(r, o, Cls.PartUsage)) "ownedPort"
+        else if (composite && (Derived.isA(r, o, Cls.PortDefinition) || Derived.isA(r, o, Cls.PortUsage))) "subport"
+        else "base"
+      return Adapters.defaultSupertypeFor(c, kind)
+    } else if (a == Cls.RenderingUsage) {
+      val sub = Derived.isA(r, o, Cls.RenderingDefinition) || Derived.isA(r, o, Cls.RenderingUsage)
+      return Adapters.defaultSupertypeFor(c, if (sub) "subrendering" else "base")
+    } else if (a == Cls.ViewUsage) {
+      val sub = Derived.isA(r, o, Cls.ViewDefinition) || Derived.isA(r, o, Cls.ViewUsage)
+      return Adapters.defaultSupertypeFor(c, if (sub) "subview" else "base")
+    } else if (a == Cls.ViewpointUsage) {
+      val satisfied = Derived.isA(r, o, Cls.ViewDefinition) || Derived.isA(r, o, Cls.ViewUsage)
+      return Adapters.defaultSupertypeFor(c, if (satisfied) "satisfied" else "base")
+    } else if (a == Cls.RequirementUsage) {
+      val sub = composite && (Derived.isA(r, o, Cls.RequirementDefinition) || Derived.isA(r, o, Cls.RequirementUsage)) &&
+        !Derived.isA(r, Derived.owningRelationship(r, g), Cls.RequirementConstraintMembership)
+      return Adapters.defaultSupertypeFor(c, if (sub) "subrequirement" else "base")
+    } else if (a == Cls.AssertConstraintUsage || a == Cls.InvariantClass || a == Cls.SatisfyRequirementUsage) {
+      return Adapters.defaultSupertypeFor(c, if (Derived.bool(r, g, Feat.Invariant_isNegated)) "negated" else "base")
+    } else if (a == Cls.Association || a == Cls.ConnectionDefinition || a == Cls.FlowDefinition ||
+      a == Cls.ConnectionUsage) {
+      return Adapters.defaultSupertypeFor(c, if (ownedEndFeatures(r, g).size != 2) "base" else "binary")
+    } else if (a == Cls.Connector) {
+      val binary = ownedEndFeatures(r, g).size == 2
+      val kind: String =
+        if (hasStructureType(r, g)) (if (binary) "binaryObject" else "object")
+        else (if (binary) "binary" else "base")
+      return Adapters.defaultSupertypeFor(c, kind)
+    } else if (a == Cls.Flow) {
+      return Adapters.defaultSupertypeFor(c, if (ownedEndFeatures(r, g).nonEmpty) "flow" else "base")
+    } else if (a == Cls.FlowUsage) {
+      return Adapters.defaultSupertypeFor(c, if (Usages.isMessage(r, g)) "message" else "base")
+    } else if (a == Cls.TransitionUsage) {
+      val source = Naming.basicFeatureOf(r, Usages.sourceFeatureOf(r, g))
+      val fromState = Derived.isA(r, source, Cls.StateUsage)
+      val kind: String =
+        if (composite && (Derived.isA(r, o, Cls.StateDefinition) || Derived.isA(r, o, Cls.StateUsage)) && fromState)
+          "stateTransition"
+        else if (composite && (Derived.isA(r, o, Cls.ActionDefinition) || Derived.isA(r, o, Cls.ActionUsage)) && !fromState)
+          "actionTransition"
+        else "base"
+      return Adapters.defaultSupertypeFor(c, kind)
+    } else if (a == Cls.Multiplicity) {
+      val owner = Derived.owningRelatedElement(r, Derived.owningRelationship(r, g))
+      val kind: String =
+        if (Derived.isA(r, owner, Cls.Classifier)) "classifier"
+        else if (Derived.isA(r, owner, Cls.Feature)) "feature"
+        else "base"
+      return Adapters.defaultSupertypeFor(c, kind)
+    } else if (a == Cls.Step) {
       val kind: String =
         if (isStructureOwnedComposite(r, g)) "ownedPerformance"
         else if (isBehaviorOwnedComposite(r, g)) "subperformance"
@@ -376,8 +629,7 @@ object Implied {
         else if (isIncomingTransfer(r, g)) "incomingTransfer"
         else "base"
       return Adapters.defaultSupertypeFor(c, kind)
-    }
-    if (a == Cls.Feature) {
+    } else if (a == Cls.Feature) {
       val kind: String =
         if (hasStructureType(r, g)) (if (isSubobject(r, g)) "subobject" else "object")
         else if (hasClassType(r, g)) (if (isSuboccurrence(r, g)) "suboccurrence" else if (isPortion(r, g)) "portion" else "occurrence")
@@ -385,7 +637,46 @@ object Implied {
         else "base"
       return Adapters.defaultSupertypeFor(c, kind)
     }
+    // ActionUsage, ConcernUsage, ConstraintUsage, Expression, MetadataFeature, MetadataUsage, OccurrenceUsage, Type
     return Adapters.defaultSupertypeFor(c, "base")
+  }
+
+  /** Type.ownedEndFeature: the owned features that are ends. */
+  def ownedEndFeatures(r: Resolver, t: Z): ISZ[Z] = {
+    return for (f <- Inheritance.ownedFeatures(r, t) if Derived.bool(r, f, Feat.Feature_isEnd)) yield f
+  }
+
+  /** ItemUsageAdapter.isSubitem: composite, owned by an item definition or usage. */
+  def isSubitem(r: Resolver, f: Z): B = {
+    val o = Derived.owningType(r, f)
+    return Derived.bool(r, f, Feat.Feature_isComposite) && (Derived.isA(r, o, Cls.ItemDefinition) || Derived.isA(r, o, Cls.ItemUsage))
+  }
+
+  /** UsageAdapter.isEntryExitAction: owned through a state subaction membership of kind entry or exit. */
+  def isEntryExitAction(r: Resolver, f: Z): B = {
+    val m = Derived.owningRelationship(r, f)
+    if (!Derived.isA(r, m, Cls.StateSubactionMembership)) {
+      return F
+    }
+    r.md.value(m, Feat.StateSubactionMembership_kind) match {
+      case Some(v: org.sireum.hamr.sysml.kerml.model.Value.Enum) =>
+        return v.literal == StateSubactionKind.ENTRY || v.literal == StateSubactionKind.EXIT
+      case _ => return F
+    }
+  }
+
+  /** UsageAdapter.isActionOwnedComposite: composite, not an entry or exit action, owned by an action definition or
+    * usage. */
+  def isActionOwnedComposite(r: Resolver, f: Z): B = {
+    val o = Derived.owningType(r, f)
+    return Derived.bool(r, f, Feat.Feature_isComposite) && !isEntryExitAction(r, f) &&
+      (Derived.isA(r, o, Cls.ActionDefinition) || Derived.isA(r, o, Cls.ActionUsage))
+  }
+
+  /** UsageAdapter.isPartOwnedComposite: composite, owned by a part definition or usage. */
+  def isPartOwnedComposite(r: Resolver, f: Z): B = {
+    val o = Derived.owningType(r, f)
+    return Derived.bool(r, f, Feat.Feature_isComposite) && (Derived.isA(r, o, Cls.PartDefinition) || Derived.isA(r, o, Cls.PartUsage))
   }
 
   // ---------------------------------------------------------------- FeatureAdapter
@@ -416,13 +707,51 @@ object Implied {
 
   def hasDataType(r: Resolver, f: Z): B = { return hasTypeOfClass(r, f, Cls.DataType) }
 
+  /** isSubobject, by the adapter's override: ItemUsageAdapter's (not a subitem), else FeatureAdapter's. */
   def isSubobject(r: Resolver, f: Z): B = {
+    if (Adapters.adapterIs(r, f, Cls.ItemUsage)) {
+      return featureIsSubobject(r, f) && !isSubitem(r, f)
+    }
+    return featureIsSubobject(r, f)
+  }
+
+  /** FeatureAdapter.isSubobject: composite, owned by a structure or a feature with a structure type. */
+  def featureIsSubobject(r: Resolver, f: Z): B = {
     val o = Derived.owningType(r, f)
     return Derived.bool(r, f, Feat.Feature_isComposite) &&
       (Derived.isA(r, o, Cls.Structure) || (Derived.isA(r, o, Cls.Feature) && hasStructureType(r, o)))
   }
 
+  val suboccurrenceOverrides: ISZ[Z] = ISZ(Cls.ActionUsage, Cls.EventOccurrenceUsage, Cls.FlowUsage, Cls.ItemUsage,
+    Cls.OccurrenceUsage, Cls.Feature)
+
+  /** isSuboccurrence, by the adapter's override. */
   def isSuboccurrence(r: Resolver, f: Z): B = {
+    return isSuboccurrenceFrom(r, f, Adapters.adapterClassOf(r.md.classOf(f)))
+  }
+
+  /** isSuboccurrence as the first override from adapter class from up: ActionUsageAdapter's (not an action owned
+    * composite), EventOccurrenceUsageAdapter's (owned by an occurrence definition or usage), FlowUsageAdapter's and
+    * OccurrenceUsageAdapter's (or composite and owned by an occurrence usage), ItemUsageAdapter's (not a subitem),
+    * else FeatureAdapter's. */
+  def isSuboccurrenceFrom(r: Resolver, f: Z, from: Z): B = {
+    val a = Adapters.overridingFrom(from, suboccurrenceOverrides)
+    val o = Derived.owningType(r, f)
+    if (a == Cls.ActionUsage) {
+      return isSuboccurrenceFrom(r, f, Adapters.parentOf(a)) && !isActionOwnedComposite(r, f)
+    } else if (a == Cls.EventOccurrenceUsage) {
+      return Derived.isA(r, o, Cls.OccurrenceDefinition) || Derived.isA(r, o, Cls.OccurrenceUsage)
+    } else if (a == Cls.FlowUsage || a == Cls.OccurrenceUsage) {
+      return isSuboccurrenceFrom(r, f, Adapters.parentOf(a)) ||
+        (Derived.bool(r, f, Feat.Feature_isComposite) && Derived.isA(r, o, Cls.OccurrenceUsage))
+    } else if (a == Cls.ItemUsage) {
+      return isSuboccurrenceFrom(r, f, Adapters.parentOf(a)) && !isSubitem(r, f)
+    }
+    return featureIsSuboccurrence(r, f)
+  }
+
+  /** FeatureAdapter.isSuboccurrence: composite, owned by a class or a feature with a class type. */
+  def featureIsSuboccurrence(r: Resolver, f: Z): B = {
     val o = Derived.owningType(r, f)
     return Derived.bool(r, f, Feat.Feature_isComposite) &&
       (Derived.isA(r, o, Cls.Class) || (Derived.isA(r, o, Cls.Feature) && hasClassType(r, o)))
@@ -520,8 +849,13 @@ object Implied {
     }
   }
 
-  /** FeatureAdapter.addComputedRedefinitions (Inheritance). */
+  /** addComputedRedefinitions, by the adapter's override: AcceptActionUsageAdapter's adds its default general types
+    * first; then FeatureAdapter's (Inheritance). */
   def addComputedRedefinitions(r: Resolver, f: Z, skip: Z): Unit = {
+    if (Adapters.adapterIs(r, f, Cls.AcceptActionUsage)) {
+      // AcceptActionUsageAdapter: its default general types first
+      addDefaultGeneralType(r, f)
+    }
     Inheritance.addComputedRedefinitions(r, f, skip)
   }
 }

@@ -176,6 +176,40 @@ object Expressions {
     }
   }
 
+  /** FeatureChainExpression.sourceTargetFeature: the first owned feature of an owned input feature. */
+  def sourceTargetFeature(r: Resolver, e: Z): Z = {
+    for (f <- Inheritance.ownedFeatures(r, e) if direction(r, f) == FeatureDirectionKind.IN;
+         x <- Inheritance.ownedFeatures(r, f)) {
+      return x
+    }
+    return -1
+  }
+
+  /** The first owned feature whose direction is in. */
+  def firstInputFeature(r: Resolver, e: Z): Z = {
+    for (f <- Inheritance.ownedFeatures(r, e) if direction(r, f) == FeatureDirectionKind.IN) {
+      return f
+    }
+    return -1
+  }
+
+  /** FeatureChainExpression.targetFeature (ExpressionUtil.getTargetFeatureFor): the member of the second owned
+    * membership, if a feature. */
+  def targetFeatureOf(r: Resolver, e: Z): Z = {
+    val ms = Derived.ownedMemberships(r, e)
+    if (ms.size < 2) {
+      return -1
+    }
+    val t = Derived.memberElement(r, ms(1))
+    return if (Derived.isA(r, t, Cls.Feature)) t else -1
+  }
+
+  /** InvocationExpressionAdapter.isFunctionType: a function, or a feature with a function among its types. */
+  def isFunctionType(r: Resolver, t: Z): B = {
+    return Derived.isA(r, t, Cls.Function) ||
+      (Derived.isA(r, t, Cls.Feature) && ops.ISZOps(Inheritance.typesOf(r, t)).exists((x: Z) => Derived.isA(r, x, Cls.Function)))
+  }
+
   /** ExpressionUtil.getReferentFor: the member element of the first owned membership that is not a parameter
     * membership and has one. */
   def referentFor(r: Resolver, expression: Z): Z = {

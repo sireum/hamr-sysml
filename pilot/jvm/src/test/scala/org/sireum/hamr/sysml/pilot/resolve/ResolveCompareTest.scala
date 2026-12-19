@@ -238,27 +238,27 @@ class ResolveCompareTest extends TestSuite {
   }
 
   "the standard library's references resolve as in the pilot" in {
-    for (d <- dumps) compare(listing = d / "library-resolved.txt", root = pilotDir / "sysml.library", floor = 31908, genFloor = 32836)
+    for (d <- dumps) compare(listing = d / "library-resolved.txt", root = pilotDir / "sysml.library", floor = 31913, genFloor = 35301)
   }
 
   "the KerML examples' references resolve as in the pilot" in {
-    for (d <- dumps) compare(listing = d / "kerml-resolved.txt", root = pilotDir / "kerml", floor = 3230, genFloor = 2160)
+    for (d <- dumps) compare(listing = d / "kerml-resolved.txt", root = pilotDir / "kerml", floor = 3231, genFloor = 2442)
   }
 
   "the SysML examples' references resolve as in the pilot" in {
-    for (d <- dumps) compare(listing = d / "sysml-resolved.txt", root = pilotDir / "sysml", floor = 16822, genFloor = 17190)
+    for (d <- dumps) compare(listing = d / "sysml-resolved.txt", root = pilotDir / "sysml", floor = 16837, genFloor = 24026)
   }
 
   "HAMR's code generator models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "codegen-resolved.txt").exists)
       compare(listing = d / "codegen-resolved.txt",
-        root = hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models", floor = 13167, genFloor = 3349)
+        root = hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models", floor = 13167, genFloor = 9346)
   }
 
   "HAMR's front end models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "frontend-resolved.txt").exists)
       compare(listing = d / "frontend-resolved.txt",
-        root = hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", floor = 24318,
-        genFloor = 20119)
+        root = hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", floor = 24334,
+        genFloor = 29317)
   }
 }

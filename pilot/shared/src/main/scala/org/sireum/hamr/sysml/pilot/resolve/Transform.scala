@@ -53,8 +53,9 @@ object Transform {
     * computed redefinitions forced, then TypeAdapter's (NamespaceAdapter's additional members, ElementAdapter's
     * caches cleared; then the implicit general types computed and the unnecessary ones removed), then the owned
     * cross feature's featuring (TO DO, 5b). ExpressionAdapter's featuring types and result connector (TO DO, 5b)
-    * follow; then FeatureReferenceExpressionAdapter's reference connector (TO DO, 5b) and result subsetting. TO DO
-    * (step 5c): the other adapters' doTransform. */
+    * follow; then FeatureReferenceExpressionAdapter's reference connector (TO DO, 5b) and result subsetting, or
+    * InvocationExpressionAdapter's self result connector (TO DO, 5b) and result typing, and
+    * FeatureChainExpressionAdapter's target redefinition. TO DO (step 5c): the other adapters' doTransform. */
   def doTransform(r: Resolver, g: Z): Unit = {
     val isFeature = Adapters.adapterIs(r, g, Cls.Feature)
     if (isFeature) {
@@ -73,6 +74,60 @@ object Transform {
     if (Adapters.adapterIs(r, g, Cls.FeatureReferenceExpression)) {
       addResultSubsetting(r, g)
     }
+    if (Adapters.adapterIs(r, g, Cls.InvocationExpression)) {
+      addResultTyping(r, g)
+    }
+    if (Adapters.adapterIs(r, g, Cls.FeatureChainExpression)) {
+      addTargetRedefinition(r, g)
+    }
+  }
+
+  /** addResultTyping, by the adapter's override. FeatureChainExpressionAdapter's: the result subsets the chain of
+    * the source parameter (the first owned input feature) and its source target feature. InvocationExpressionAdapter's:
+    * the owned result parameter is typed by (or subsets) an instantiated type that is not a function's. */
+  def addResultTyping(r: Resolver, e: Z): Unit = {
+    if (Adapters.adapterIs(r, e, Cls.FeatureChainExpression)) {
+      val result = Inheritance.resultParameterOf(r, e)
+      val sourceTarget = Expressions.sourceTargetFeature(r, e)
+      if (result >= 0 && sourceTarget >= 0) {
+        val sourceParameter = Expressions.firstInputFeature(r, e)
+        if (sourceParameter >= 0) {
+          val chain = Usages.chainFeatures(r, ISZ(sourceParameter, sourceTarget))
+          Implied.addImplicitGeneralType(r = r, g = result, kind = Cls.Subsetting, general = chain)
+        }
+      }
+      return
+    }
+    val instantiated = Implied.instantiatedType(r, e)
+    if (instantiated >= 0 && !Expressions.isFunctionType(r, instantiated)) {
+      val result = Expressions.ownedResultParameterOf(r, e)
+      if (result >= 0) {
+        val kind: Z = if (Derived.isA(r, instantiated, Cls.Feature)) Cls.Subsetting else Cls.FeatureTyping
+        Implied.addImplicitGeneralType(r = r, g = result, kind = kind, general = instantiated)
+      }
+    }
+  }
+
+  /** FeatureChainExpressionAdapter.addTargetRedefinition: with a source parameter, its source target feature
+    * redefines the library's chain target feature and the expression's target feature, and gets no more implied
+    * general types. */
+  def addTargetRedefinition(r: Resolver, e: Z): Unit = {
+    val ps = Inheritance.ownedParametersOf(r, e)
+    if (ps.isEmpty) {
+      return
+    }
+    val sourceTarget = Expressions.sourceTargetFeature(r, e)
+    if (sourceTarget < 0) {
+      return
+    }
+    val libraryTarget: Z = Adapters.defaultSupertypeFor(r.md.classOf(e), "target") match {
+      case Some(n) => Implied.libraryType(r, ISZ(n))
+      case _ => -1
+    }
+    Implied.addImplicitGeneralType(r = r, g = sourceTarget, kind = Cls.Redefinition, general = libraryTarget)
+    Implied.addImplicitGeneralType(r = r, g = sourceTarget, kind = Cls.Redefinition,
+      general = Expressions.targetFeatureOf(r, e))
+    Implied.setState(r, sourceTarget, Implied.state(r, sourceTarget)(addAllowed = F))
   }
 
   /** FeatureReferenceExpressionAdapter.addResultSubsetting: the result subsets the referent, if that is a feature. */
@@ -85,7 +140,7 @@ object Transform {
   }
 
   /** clearCaches: TypeAdapter's inherited and non-private memberships, features redefined by the type and feature
-    * memberships; FeatureAdapter's stored effective names. */
+    * memberships; FeatureAdapter's stored effective names and types. */
   def clearCaches(r: Resolver, g: Z): Unit = {
     r.inheritedCache = r.inheritedCache -- ISZ(g)
     r.nonPrivateCache = r.nonPrivateCache -- ISZ(g)
@@ -93,6 +148,7 @@ object Transform {
     r.featureMembershipCache = r.featureMembershipCache -- ISZ(g)
     r.effectiveNames = r.effectiveNames -- ISZ(g)
     r.effectiveShortNames = r.effectiveShortNames -- ISZ(g)
+    r.typesCache = r.typesCache -- ISZ(g)
   }
 
   /** TypeAdapter.removeUnnecessaryImplicitGeneralTypes: implied redefinitions of features the type redefines
