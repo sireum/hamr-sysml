@@ -58,14 +58,15 @@ object Resolver {
     }
     return Resolver(md = md, index = index, refOwner = owners, refFeature = features,
       links = MSZ.create(owners.size, Unresolved), visited = HashSet.empty, cycled = HashSet.empty,
-      exports = MSZ.create(md.files.size, None()))
+      exports = MSZ.create(md.files.size, None()), effectiveNames = HashMap.empty, effectiveShortNames = HashMap.empty)
   }
 }
 
 /** Resolution of a set of loaded files: each written reference's link state (links, by reference number:
   * Unresolved, Failed, Resolving, or the element it resolved to), the scope provider's set of visited elements
   * (KerMLScopeProvider.visited: memberships, imports, specializations and the like skipped while they are being
-  * resolved), and each file's exported top-level names. */
+  * resolved), each file's exported top-level names, and the features' effective names computed from their naming
+  * features (FeatureAdapter's cache). */
 @record class Resolver(val md: Model,
                        val index: Option[LibraryIndex],
                        val refOwner: ISZ[Z],
@@ -73,7 +74,9 @@ object Resolver {
                        val links: MSZ[Z],
                        var visited: HashSet[Z],
                        var cycled: HashSet[Z],
-                       val exports: MSZ[Option[HashMap[String, ISZ[Z]]]]) {
+                       val exports: MSZ[Option[HashMap[String, ISZ[Z]]]],
+                       var effectiveNames: HashMap[Z, String],
+                       var effectiveShortNames: HashMap[Z, String]) {
 
   @pure def t: ClassTable = {
     return Metamodel.table

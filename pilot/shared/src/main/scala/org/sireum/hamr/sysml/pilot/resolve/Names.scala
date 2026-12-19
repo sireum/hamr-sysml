@@ -179,6 +179,27 @@ object Names {
     return parseQualifiedName(t)
   }
 
+  /** SysMLQualifiedNameConverter.toQualifiedName (the converter of SysML resources): a name written with ~ (a
+    * conjugated port definition) is the name without it, then the last segment with it (~P::Q is P, Q, ~Q: the
+    * conjugated port definition Q owns). */
+  @pure def toQualifiedNameSysML(text: String): QName = {
+    val cs = conversions.String.toCis(text)
+    if (cs.nonEmpty && cs(0) == '~') {
+      // String.trim: characters up to U+0020 at both ends
+      var b: Z = 1
+      var e = cs.size
+      while (b < e && cs(b) <= ' ') {
+        b = b + 1
+      }
+      while (e > b && cs(e - 1) <= ' ') {
+        e = e - 1
+      }
+      val q = toQualifiedName(conversions.String.fromCis(ops.ISZOps(cs).slice(b, e)))
+      return q.append(st"~${q.lastSegment}".render)
+    }
+    return toQualifiedName(text)
+  }
+
   /** QualifiedNameUtil.isGlobalScopeQualification */
   @strictpure def isGlobalScopeQualification(q: QName): B = q.global && q.segmentCount > 0
 

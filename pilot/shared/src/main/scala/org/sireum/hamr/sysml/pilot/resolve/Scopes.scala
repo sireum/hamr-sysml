@@ -69,10 +69,14 @@ object Scopes {
 
   // ---------------------------------------------------------------- linking
 
-  /** DefaultLinkingService.getLinkedObjects: the element (or membership) that a reference's text names, looked up in
-    * the scope for its context element and reference feature; -1 if none. */
+  /** DefaultLinkingService.getLinkedObjects: the element (or membership) that a reference's text names (converted by
+    * its resource's language's qualified name converter), looked up in the scope for its context element and
+    * reference feature; -1 if none. */
   def linkedObject(r: Resolver, context: Z, feature: Z, spelling: String): Z = {
-    val qn = Names.toQualifiedName(spelling)
+    // the converter of the resource's language
+    val k = r.md.fileOf(context)
+    val isSysML = k >= 0 && ops.StringOps(r.md.files(k).uri).endsWith(".sysml")
+    val qn: QName = if (isSysML) Names.toQualifiedNameSysML(spelling) else Names.toQualifiedName(spelling)
     getScope(r, context, feature) match {
       case Some(chain) => return getSingleElement(r, chain, 0, qn)
       case _ => return -1

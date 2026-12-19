@@ -138,15 +138,14 @@ object Derived {
     }
   }
 
-  /** Element_name (Element_effectiveName): the declared name. TO DO (phase 2 step 4): a feature's effective name
-    * (its naming feature's, when it declares none). */
+  /** Element_name: the effective name (Naming). */
   def name(r: Resolver, g: Z): Option[String] = {
-    return str(r, g, Feat.Element_declaredName)
+    return Naming.effectiveName(r, g)
   }
 
-  /** Element_shortName (effectiveShortName): the declared short name. TO DO (step 4): features. */
+  /** Element_shortName: the effective short name (Naming). */
   def shortName(r: Resolver, g: Z): Option[String] = {
-    return str(r, g, Feat.Element_declaredShortName)
+    return Naming.effectiveShortName(r, g)
   }
 
   /** Membership.memberName: an owning membership's is its member element's name (OwningMembership_ownedMemberName). */
