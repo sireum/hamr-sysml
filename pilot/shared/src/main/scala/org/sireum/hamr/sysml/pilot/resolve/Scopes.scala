@@ -227,10 +227,11 @@ object Scopes {
     return Some(scopeFor(r, ns, reference, element, isInsideScope, T, isRedefinition, context))
   }
 
-  /** KerMLScopeProvider.scope_relativeNamespace. TO DO (phase 2 step 6): NamespaceUtil.getRelativeNamespaceFor (the
-    * result of an assignment's target or a feature chain expression's first argument); none for now. */
+  /** KerMLScopeProvider.scope_relativeNamespace: in the namespace NamespaceUtil.getRelativeNamespaceFor gives (the
+    * result of an assignment's target or a feature chain expression's first argument), not inside its enclosing
+    * namespaces; else as scope_nonExpressionNamespace. */
   def scopeRelativeNamespace(r: Resolver, element: Z, ns: Z, context: Z, reference: Z): Option[ScopeChain] = {
-    val rel: Z = -1
+    val rel = Expressions.relativeNamespaceFor(r, ns)
     if (rel < 0) {
       return scopeNonExpressionNamespace(r, element, context, reference)
     } else {

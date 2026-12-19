@@ -52,7 +52,9 @@ object Transform {
   /** doTransform, by the adapter. FeatureAdapter: featuring type and value connector (TO DO, phase 2 step 5b),
     * computed redefinitions forced, then TypeAdapter's (NamespaceAdapter's additional members, ElementAdapter's
     * caches cleared; then the implicit general types computed and the unnecessary ones removed), then the owned
-    * cross feature's featuring (TO DO, 5b). TO DO (step 5c): the other adapters' doTransform. */
+    * cross feature's featuring (TO DO, 5b). ExpressionAdapter's featuring types and result connector (TO DO, 5b)
+    * follow; then FeatureReferenceExpressionAdapter's reference connector (TO DO, 5b) and result subsetting. TO DO
+    * (step 5c): the other adapters' doTransform. */
   def doTransform(r: Resolver, g: Z): Unit = {
     val isFeature = Adapters.adapterIs(r, g, Cls.Feature)
     if (isFeature) {
@@ -67,6 +69,18 @@ object Transform {
     if (Adapters.adapterIs(r, g, Cls.Type)) {
       Implied.computeImplicitGeneralTypes(r, g)
       removeUnnecessaryImplicitGeneralTypes(r, g)
+    }
+    if (Adapters.adapterIs(r, g, Cls.FeatureReferenceExpression)) {
+      addResultSubsetting(r, g)
+    }
+  }
+
+  /** FeatureReferenceExpressionAdapter.addResultSubsetting: the result subsets the referent, if that is a feature. */
+  def addResultSubsetting(r: Resolver, expression: Z): Unit = {
+    val result = Inheritance.resultParameterOf(r, expression)
+    val referent = Expressions.referentFor(r, expression)
+    if (result >= 0 && referent >= 0 && Derived.isA(r, referent, Cls.Feature)) {
+      Implied.addImplicitGeneralType(r = r, g = result, kind = Cls.Subsetting, general = referent)
     }
   }
 
