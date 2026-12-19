@@ -82,6 +82,9 @@ object Naming {
   /** FeatureUtil.computeEffectiveName (isName) and computeEffectiveShortName: the declared one if a name or short
     * name is declared; else the naming feature's, cached (FeatureAdapter.storeEffectiveName). */
   def computeEffectiveName(r: Resolver, f: Z, visited0: HashSet[Z], isName: B): Option[String] = {
+    if (f < 0) {
+      return None() // a proxy has no name
+    }
     val declaredName = Derived.str(r, f, Feat.Element_declaredName)
     val declaredShortName = Derived.str(r, f, Feat.Element_declaredShortName)
     if (declaredName.nonEmpty || declaredShortName.nonEmpty) {
@@ -94,7 +97,7 @@ object Naming {
     val visited = visited0 + f
     var result: Option[String] = None()
     val namingFeature = namingFeatureOf(r, f)
-    if (namingFeature >= 0 && !visited.contains(namingFeature)) {
+    if (namingFeature != -1 && !visited.contains(namingFeature)) {
       result = computeEffectiveName(r, namingFeature, visited, isName)
       result match {
         case Some(n) =>

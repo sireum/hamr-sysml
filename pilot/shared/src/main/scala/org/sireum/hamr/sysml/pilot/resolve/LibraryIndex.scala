@@ -112,24 +112,18 @@ object LibraryIndex {
     return F
   }
 
-  /** LibraryNamespaces.canContainMember: whether a search for memberQn (after prefix, the part already matched) in
-    * namespace ns can find anything: always, unless ns is in a file the index applies to and the index lists ns
-    * (by its qualified name) without memberQn's next segment. index is None when the index is disabled. */
-  @pure def canContainMember(index: Option[LibraryIndex], md: Model, ns: Z, prefix: QName, memberQnOpt: Option[QName]): B = {
+  /** LibraryNamespaces.canContainMember, with the index PrecalculatedLibraryIndexProvider.getIndexFor gives for
+    * ns's file (idx; None when the index is disabled): whether a search for memberQn (after prefix, the part already
+    * matched) in namespace ns can find anything: always, unless the index lists ns (by its qualified name) without
+    * memberQn's next segment. */
+  @pure def canContainMember(idx0: Option[LibraryIndex], md: Model, ns: Z, prefix: QName, memberQnOpt: Option[QName]): B = {
     val memberQn0: QName = memberQnOpt match {
       case Some(q) => q
       case _ => return T
     }
-    val idx: LibraryIndex = index match {
+    val idx: LibraryIndex = idx0 match {
       case Some(i) => i
       case _ => return T
-    }
-    val k = md.fileOf(ns)
-    if (k < 0) {
-      return T // no resource
-    }
-    if (!appliesTo(md.files(k).uri)) {
-      return T // the empty index (LibraryIndex.EMPTY_INDEX) lists no namespace
     }
     val nsName: String = Names.fullyQualifiedName(md, ns) match {
       case Some(q) if !q.isEmpty => Names.toQualifiedNameString(q)

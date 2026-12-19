@@ -6,9 +6,9 @@ import org.sireum.S32._
 
 object Model {
 
-  /** The model of loaded files, in the order given (the library's first): file k's element i is element
-    * fileStart(k) + i. */
-  @pure def create(files: ISZ[ElementFile]): Model = {
+  /** The model of loaded files, in the order given (the library's first), each SysML or not (KerML), as it was
+    * loaded: file k's element i is element fileStart(k) + i. */
+  @pure def create(files: ISZ[ElementFile], isSysML: ISZ[B]): Model = {
     var starts = ISZ[Z](0)
     var refStarts = ISZ[Z](0)
     for (f <- files) {
@@ -18,6 +18,7 @@ object Model {
     val total = starts(starts.size - 1)
     return Model(
       files = files,
+      isSysML = isSysML,
       fileStart = starts,
       refStart = refStarts,
       loaded = total,
@@ -44,6 +45,7 @@ object Model {
   * refs. A reference set by a change has none. A Ref.Known read through the model has an element number, not a
   * file index. */
 @record class Model(val files: ISZ[ElementFile],
+                    val isSysML: ISZ[B],
                     val fileStart: ISZ[Z],
                     val refStart: ISZ[Z],
                     val loaded: Z,
@@ -267,7 +269,8 @@ object Model {
     }
     newContainer.data(child - loaded) = parent
     newContainment.data(child - loaded) = feature
-    newFile.data(child - loaded) = fileOf(parent) // in the parent's file, or held outside the model with it
+    // in the parent's file, or held outside the model with it: the child and what was added to it before
+    setFile(child, fileOf(parent))
     // the children, grouped by feature: the new one goes before the position-th child of its feature, or after the
     // last child of its feature and of the features before it
     val cs = children(parent)
@@ -290,6 +293,14 @@ object Model {
     }
     childEdits = childEdits + parent ~> r
     edited.data(parent) = T
+  }
+
+  /** Sets the file of a created element and of the created elements in it. */
+  def setFile(g: Z, k: Z): Unit = {
+    newFile.data(g - loaded) = k
+    for (c <- children(g) if c >= loaded) {
+      setFile(c, k)
+    }
   }
 
   /** Sets g's value for a single-valued feature. */

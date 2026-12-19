@@ -120,10 +120,11 @@ object Names {
 
   @strictpure def isLetter(c: C): B = ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 
-  /** ElementUtil.escapeName: a name as written in a qualified name: quoted and escaped unless an identifier (or
-    * empty, or the global scope symbol). */
-  @pure def escapeName(name: String): String = {
-    return if (name.size == 0 || isIdentifier(name) || name == GLOBAL_SCOPE_SYMBOL) name else st"'${escapeString(name)}'".render
+  /** ElementUtil.escapeName: a name as written in a qualified name: quoted and escaped unless an identifier, empty,
+    * or the global scope symbol (isGlobalSymbol: the pilot tells the symbol parseQualifiedName adds from a written
+    * '$' by reference identity). */
+  @pure def escapeName(name: String, isGlobalSymbol: B): String = {
+    return if (name.size == 0 || isIdentifier(name) || isGlobalSymbol) name else st"'${escapeString(name)}'".render
   }
 
   /** ElementUtil.parseQualifiedName: the segments of a qualified name as written, separated by :: outside quotes,
@@ -166,7 +167,7 @@ object Names {
   /** ElementUtil.toQualifiedNameString (QualifiedNameUtil.toQualifiedNameString): the segments escaped
     * (escapeName), joined by ::. */
   @pure def toQualifiedNameString(q: QName): String = {
-    return st"${(for (s <- q.segments) yield escapeName(s), "::")}".render
+    return st"${(for (i <- q.segments.indices) yield escapeName(q.segments(i), i == 0 && q.global), "::")}".render
   }
 
   /** KerMLQualifiedNameConverter.toQualifiedName: without a final ::, parsed. Halts on an empty name, as the pilot's

@@ -22,6 +22,7 @@
  *
  * Translated to Slang and changed from the SysML v2 Pilot Implementation, release 2026-10, by HAMR's
  * KerML/SysML front end: org.omg.kerml.xtext/.../scoping/KerMLScopeProvider.xtend, KerMLScope.xtend,
+ * org.omg.sysml.xtext/.../scoping/SysMLScopeProvider.xtend, the TransitionUsage_succession delegate,
  * KerMLGlobalScope.xtend and KerMLGlobalScopeProvider.xtend (each (c) 2018 IncQuery Labs Ltd., 2018-2026 Model
  * Driven Solutions, Inc., 2024 Budapest University of Technology and Economics, 2026 Obeo, as stated in each),
  * with Xtext's DefaultLinkingService.getLinkedObjects and DefaultGlobalScopeProvider (the context resource is left
@@ -75,7 +76,7 @@ object Scopes {
   def linkedObject(r: Resolver, context: Z, feature: Z, spelling: String): Z = {
     // the converter of the resource's language
     val k = r.md.fileOf(context)
-    val isSysML = k >= 0 && ops.StringOps(r.md.files(k).uri).endsWith(".sysml")
+    val isSysML = k >= 0 && r.md.isSysML(k)
     val qn: QName = if (isSysML) Names.toQualifiedNameSysML(spelling) else Names.toQualifiedName(spelling)
     getScope(r, context, feature) match {
       case Some(chain) => return getSingleElement(r, chain, 0, qn)
@@ -85,11 +86,77 @@ object Scopes {
 
   // ---------------------------------------------------------------- KerMLScopeProvider
 
-  /** KerMLScopeProvider.getScope: where the search for a reference starts, by the kind of its context. */
+  /** The scope provider of the context's resource's language: SysML's (SysMLScopeProvider.getScope) starts the
+    * search for a transition's source and target outside the transition; otherwise KerML's. */
   def getScope(r: Resolver, context: Z, reference: Z): Option[ScopeChain] = {
-    val md = r.md
+    val k = r.md.fileOf(context)
+    if (k >= 0 && r.md.isSysML(k)) {
+      val relationship = featureRelationship(r, context)
+      if (Derived.isA(r, relationship, Cls.Membership)) {
+        // a transition's source: its first membership that is not a feature membership
+        val ns = Derived.membershipOwningNamespace(r, relationship)
+        if (Derived.isA(r, ns, Cls.TransitionUsage)) {
+          val first = ops.ISZOps(Derived.ownedMemberships(r, ns)).filter((m: Z) => !Derived.isA(r, m, Cls.FeatureMembership))
+          if (first.nonEmpty && first(0) == relationship) {
+            return scopeOwningNamespace(r, ns, context, reference)
+          }
+        }
+      } else if (Derived.isA(r, relationship, Cls.ReferenceSubsetting)) {
+        // a transition's target: the second end of its succession
+        val owningFeature = Derived.owningRelatedElement(r, relationship)
+        val owningType = Derived.owningType(r, owningFeature)
+        if (Derived.isA(r, owningType, Cls.SuccessionAsUsage) &&
+          ops.ISZOps(ownedEndFeatures(r, owningType)).indexOf(owningFeature) == 1) {
+          val outer = Derived.owningNamespace(r, owningType)
+          if (Derived.isA(r, outer, Cls.TransitionUsage) && succession(r, outer) == owningType) {
+            return scopeOwningNamespace(r, outer, context, reference)
+          }
+        }
+      }
+    }
+    return kermlScope(r, context, reference)
+  }
+
+  /** SysMLScopeProvider.featureRelationship: for the first feature chaining of a chain, the chained feature's owning
+    * relationship; else the context. */
+  @pure def featureRelationship(r: Resolver, context: Z): Z = {
+    if (Derived.isA(r, context, Cls.FeatureChaining)) {
+      val featureChained = Derived.featureChained(r, context)
+      val i = ops.ISZOps(Derived.ownedFeatureChainings(r, featureChained)).indexOf(context)
+      if (i <= 0) {
+        return Derived.owningRelationship(r, featureChained)
+      }
+    }
+    return context
+  }
+
+  /** Type.ownedEndFeature: the owned features that are ends. */
+  @pure def ownedEndFeatures(r: Resolver, typ: Z): ISZ[Z] = {
+    var out = ISZ[Z]()
+    for (m <- Derived.ownedRelationships(r, typ) if Derived.isA(r, m, Cls.FeatureMembership)) {
+      val rs = Derived.ownedRelatedElements(r, m)
+      if (rs.nonEmpty && Derived.isA(r, rs(0), Cls.Feature) && Derived.bool(r, rs(0), Feat.Feature_isEnd)) {
+        out = out :+ rs(0)
+      }
+    }
+    return out
+  }
+
+  /** TransitionUsage_succession: the first owned member that is a succession. */
+  @pure def succession(r: Resolver, transition: Z): Z = {
+    for (m <- Derived.ownedMemberships(r, transition) if Derived.isA(r, m, Cls.OwningMembership)) {
+      val e = Derived.ownedMemberElement(r, m)
+      if (Derived.isA(r, e, Cls.Succession)) {
+        return e
+      }
+    }
+    return -1
+  }
+
+  /** KerMLScopeProvider.getScope: where the search for a reference starts, by the kind of its context. */
+  def kermlScope(r: Resolver, context: Z, reference: Z): Option[ScopeChain] = {
     if (Derived.isA(r, context, Cls.Conjugation)) {
-      return scopeOwningNamespace(r, md.containerOf(context), context, reference)
+      return scopeOwningNamespace(r, r.md.containerOf(context), context, reference)
     } else if (Derived.isA(r, context, Cls.ReferenceSubsetting)) {
       // referencingFeature: the feature that owns the reference subsetting
       val referencingFeature = Derived.owningRelatedElement(r, context)
@@ -97,12 +164,12 @@ object Scopes {
       if (referencingFeature >= 0 && Derived.bool(r, referencingFeature, Feat.Feature_isEnd) && Derived.isA(r, owningType, Cls.Connector)) {
         return scopeOwningNamespace(r, owningType, context, reference)
       } else {
-        return scopeOwningNamespace(r, md.containerOf(context), context, reference)
+        return scopeOwningNamespace(r, r.md.containerOf(context), context, reference)
       }
     } else if (Derived.isA(r, context, Cls.FeatureTyping)) {
-      return scopeNonExpressionNamespace(r, md.containerOf(context), context, reference)
+      return scopeNonExpressionNamespace(r, r.md.containerOf(context), context, reference)
     } else if (Derived.isA(r, context, Cls.Specialization)) {
-      return scopeOwningNamespace(r, md.containerOf(context), context, reference)
+      return scopeOwningNamespace(r, r.md.containerOf(context), context, reference)
     } else if (Derived.isA(r, context, Cls.FeatureChaining)) {
       return scopeFeatureChaining(r, context, reference)
     } else if (Derived.isA(r, context, Cls.Membership)) {
@@ -254,7 +321,7 @@ object Scopes {
   def resolveNs(r: Resolver, st: Search, fr: ScopeFrame, ns: Z, qn: QName, ownedVisited: ZSet, visited: ZSet,
                 redefined: ZSet, checkIfAdded: B, isInsideScope: B, isInheriting: B, includeImplicitGen: B,
                 includeAll: B): B = {
-    if (fr.ns == ns || LibraryIndex.canContainMember(r.index, r.md, ns, qn, st.targetqn)) {
+    if (fr.ns == ns || r.canContainMember(ns, qn, st.targetqn)) {
       return owned(r = r, st = st, fr = fr, ns = ns, qn = qn, ownedVisited = ownedVisited, visited = visited,
         redefined = redefined, checkIfAdded = checkIfAdded, isInsideScope = isInsideScope, isInheriting = isInheriting,
         includeImplicitGen = includeImplicitGen, includeAll = includeAll) ||

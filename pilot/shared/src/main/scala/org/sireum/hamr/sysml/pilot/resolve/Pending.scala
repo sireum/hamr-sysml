@@ -33,15 +33,19 @@ import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat}
 object Redefinitions {
 
   /** FeatureUtil.getRedefinedFeaturesWithComputedOf (FeatureAdapter.getRedefinedFeaturesWithComputed): the features
-    * redefined by the feature's owned redefinitions (resolved; those that do not resolve left out), then its computed
-    * redefinitions. TO DO (phase 2 step 5): computed redefinitions (addComputedRedefinitions). */
+    * redefined by the feature's owned redefinitions (resolved; one that does not resolve is Resolver.Proxy, as the
+    * pilot keeps its proxy; none if there is no redefined feature), then its computed redefinitions. TO DO (phase 2
+    * step 5): computed redefinitions (addComputedRedefinitions). */
   def redefinedFeaturesWithComputed(r: Resolver, f: Z): ISZ[Z] = {
     var out = ISZ[Z]()
+    if (f < 0) {
+      return out
+    }
     for (x <- Derived.ownedRelationships(r, f) if Derived.isA(r, x, Cls.Redefinition)) {
       // Feature_ownedRedefinition: those whose redefining feature is f
       if (r.refValue(x, Feat.Redefinition_redefiningFeature) == f) {
-        val redefined = r.refValue(x, Feat.Redefinition_redefinedFeature)
-        if (redefined >= 0) {
+        val redefined = r.refValueOrProxy(x, Feat.Redefinition_redefinedFeature)
+        if (redefined != -1) {
           out = out :+ redefined
         }
       }
@@ -58,6 +62,9 @@ object Redefinitions {
   /** FeatureAdapter.addAllRedefinedFeaturesTo */
   def addAllRedefinedFeaturesTo(r: Resolver, f: Z, set0: HashSet[Z]): HashSet[Z] = {
     var set = set0 + f
+    if (f < 0) {
+      return set // a proxy redefines nothing
+    }
     for (redefined <- redefinedFeaturesWithComputed(r, f) if !set.contains(redefined)) {
       set = addAllRedefinedFeaturesTo(r, redefined, set)
     }

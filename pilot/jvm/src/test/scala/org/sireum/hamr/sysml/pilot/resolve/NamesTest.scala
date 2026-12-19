@@ -41,7 +41,8 @@ class NamesTest extends TestSuite {
   "escapeName and toQualifiedNameString as the pilot's ElementUtil" in {
     for ((n, e) <- Seq("A" -> "A", "a b" -> "'a b'", "_x1" -> "_x1", "1x" -> "'1x'", "it's" -> "'it\\'s'", "" -> "",
       "$" -> "$", "é" -> "'é'")) {
-      assert(Names.escapeName(String(n)) == String(e), n)
+      // (the pilot's probe passed the literal "$", which is the interned global scope symbol)
+      assert(Names.escapeName(String(n), n == "$") == String(e), n)
     }
     assert(Names.toQualifiedNameString(Names.qname(ISZ("A", "b c", "D"))) == String("A::'b c'::D"))
   }
@@ -58,7 +59,7 @@ class NamesTest extends TestSuite {
     val model = "package ScalarValues { attribute def Real; }"
     val loaded = Loader.loadAll(FileCache.empty, ISZ(Loader.Input(scalar.toUri, scalar.read, F),
       Loader.Input("file:///models/m.sysml", model, T)), 1)
-    val md = Model.create(for (l <- loaded) yield l.fileOpt.get)
+    val md = Model.create(for (l <- loaded) yield l.fileOpt.get, ISZ(F, T))
     def named(k: Int, name: Predef.String): Z = (md.fileStart(k).toInt until md.fileStart(k + 1).toInt).map(Z(_))
       .find(g => md.value(g, Feat.Element_declaredName) == Some[Value](Value.Str(String(name)))).get
     val lib = named(0, "ScalarValues")
@@ -66,15 +67,23 @@ class NamesTest extends TestSuite {
     assert(segs(Names.fullyQualifiedName(md, real).get) == Seq("ScalarValues", "Real"))
     assert(Names.fullyQualifiedName(md, 0).isEmpty) // the root namespace has no name
     val some = Some(idx)
-    assert(LibraryIndex.canContainMember(some, md, lib, Names.qname(ISZ()), Some(Names.qname(ISZ("Real")))))
-    assert(!LibraryIndex.canContainMember(some, md, lib, Names.qname(ISZ()), Some(Names.qname(ISZ("Nope")))))
+    def r(): Resolver = Resolver.create(md, some, F)
+    assert(r().canContainMember(lib, Names.qname(ISZ()), Some(Names.qname(ISZ("Real")))))
+    assert(!r().canContainMember(lib, Names.qname(ISZ()), Some(Names.qname(ISZ("Nope")))))
     // the part already matched is skipped; no name or no index: anything
-    assert(LibraryIndex.canContainMember(some, md, lib, Names.qname(ISZ("ScalarValues")), Some(Names.qname(ISZ("ScalarValues", "Real")))))
-    assert(LibraryIndex.canContainMember(some, md, lib, Names.qname(ISZ()), None()))
-    assert(LibraryIndex.canContainMember(None(), md, lib, Names.qname(ISZ()), Some(Names.qname(ISZ("Nope")))))
-    // a model's namespace of the same name: the index does not apply to its file
+    assert(r().canContainMember(lib, Names.qname(ISZ("ScalarValues")), Some(Names.qname(ISZ("ScalarValues", "Real")))))
+    assert(r().canContainMember(lib, Names.qname(ISZ()), None()))
+    assert(Resolver.create(md, None(), F).canContainMember(lib, Names.qname(ISZ()), Some(Names.qname(ISZ("Nope")))))
+    // a model's namespace of the same name: the index applies to its file only once the provider has loaded it (a
+    // library namespace searched first)
     val mine = named(1, "ScalarValues")
-    assert(LibraryIndex.canContainMember(some, md, mine, Names.qname(ISZ()), Some(Names.qname(ISZ("Nope")))))
+    val fresh = r()
+    assert(fresh.canContainMember(mine, Names.qname(ISZ()), Some(Names.qname(ISZ("Nope")))))
+    assert(!fresh.canContainMember(lib, Names.qname(ISZ()), Some(Names.qname(ISZ("Nope")))))
+    assert(!fresh.canContainMember(mine, Names.qname(ISZ()), Some(Names.qname(ISZ("Nope")))))
+    // a quoted '$' is not the global scope symbol
+    assert(Names.toQualifiedNameString(Names.parseQualifiedName("'$'::A")) == String("'$'::A"))
+    assert(Names.toQualifiedNameString(Names.parseQualifiedName("$::A")) == String("$::A"))
     assert(LibraryIndex.appliesTo(scalar.toUri) && !LibraryIndex.appliesTo("file:///models/m.sysml"))
   }
 }

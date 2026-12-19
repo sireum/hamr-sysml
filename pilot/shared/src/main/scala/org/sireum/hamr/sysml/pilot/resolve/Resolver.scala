@@ -42,7 +42,14 @@ object Resolver {
   /** A reference being resolved. */
   val Resolving: Z = -3
 
-  @pure def create(md: Model, index: Option[LibraryIndex]): Resolver = {
+  /** An unresolved proxy, where a list of elements (such as the features a feature redefines) keeps it: it is no
+    * element, and has no name. */
+  val Proxy: Z = -4
+
+  /** A resolver for md, with the library index (None: disabled), and whether the pilot's index provider has its index
+    * already (it is one per process, and loads it when a namespace of the library is first searched; after that it
+    * gives it for every file, the library's or not). */
+  @pure def create(md: Model, index: Option[LibraryIndex], indexLoaded: B): Resolver = {
     var owners = ISZ[Z]()
     var features = ISZ[Z]()
     for (k <- md.files.indices) {
@@ -58,7 +65,8 @@ object Resolver {
     }
     return Resolver(md = md, index = index, refOwner = owners, refFeature = features,
       links = MSZ.create(owners.size, Unresolved), visited = HashSet.empty, cycled = HashSet.empty,
-      exports = MSZ.create(md.files.size, None()), effectiveNames = HashMap.empty, effectiveShortNames = HashMap.empty)
+      exports = MSZ.create(md.files.size, None()), effectiveNames = HashMap.empty, effectiveShortNames = HashMap.empty,
+      indexLoaded = indexLoaded)
   }
 }
 
@@ -76,10 +84,30 @@ object Resolver {
                        var cycled: HashSet[Z],
                        val exports: MSZ[Option[HashMap[String, ISZ[Z]]]],
                        var effectiveNames: HashMap[Z, String],
-                       var effectiveShortNames: HashMap[Z, String]) {
+                       var effectiveShortNames: HashMap[Z, String],
+                       var indexLoaded: B) {
 
   @pure def t: ClassTable = {
     return Metamodel.table
+  }
+
+  /** LibraryNamespaces.canContainMember for namespace ns, with the index the pilot's provider gives for its file
+    * (PrecalculatedLibraryIndexProvider.getIndexFor): the library index for a file in a sysml.library folder (which
+    * loads it), the index once loaded for any other file, else none (the empty index). */
+  def canContainMember(ns: Z, prefix: QName, memberQn: Option[QName]): B = {
+    if (memberQn.isEmpty || index.isEmpty) {
+      return T
+    }
+    val k = md.fileOf(ns)
+    if (k < 0) {
+      return T // no resource
+    }
+    if (LibraryIndex.appliesTo(md.files(k).uri)) {
+      indexLoaded = T
+    } else if (!indexLoaded) {
+      return T // the empty index lists no namespace
+    }
+    return LibraryIndex.canContainMember(index, md, ns, prefix, memberQn)
   }
 
   /** The elements g's reference feature refers to, each resolved when read (-1 for one that does not resolve). */
@@ -101,6 +129,17 @@ object Resolver {
       }
     }
     return out
+  }
+
+  /** The first element g's reference feature refers to, resolved: -1 if it has none, Resolver.Proxy if it does not
+    * resolve (EMF then gives the proxy, not null). */
+  def refValueOrProxy(g: Z, feature: Z): Z = {
+    val v = refValue(g, feature)
+    if (v >= 0) {
+      return v
+    }
+    val sf = t.storedFeature(md.classOf(g), feature)
+    return if (sf >= 0 && md.refsOf(g, sf).nonEmpty) Resolver.Proxy else -1
   }
 
   /** The first element g's reference feature refers to, resolved; -1 if none. */

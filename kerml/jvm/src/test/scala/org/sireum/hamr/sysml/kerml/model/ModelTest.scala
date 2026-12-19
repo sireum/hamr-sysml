@@ -45,7 +45,7 @@ class ModelTest extends TestSuite {
   }
 
   "elements of several files are numbered as one" in {
-    val md = Model.create(ISZ(fileA(), fileB()))
+    val md = Model.create(ISZ(fileA(), fileB()), ISZ(T, T))
     // a: 0 root, 1 m, 2 t, 3 m2; b: 4 root, 5 m, 6 t
     assert(md.size == Z(7) && md.loaded == Z(7))
     assert(md.fileOf(0) == Z(0) && md.fileOf(3) == Z(0) && md.fileOf(4) == Z(1) && md.fileOf(6) == Z(1))
@@ -62,7 +62,7 @@ class ModelTest extends TestSuite {
   }
 
   "changes: children inserted at a position, values and references set, elements held outside the model" in {
-    val md = Model.create(ISZ(fileA(), fileB()))
+    val md = Model.create(ISZ(fileA(), fileB()), ISZ(T, T))
     // a new member first among the root's owned children of file b, and one last
     val first = md.newElement(Member, 1)
     md.insertChild(4, owned, 0, first)
@@ -87,10 +87,13 @@ class ModelTest extends TestSuite {
     md.insertChild(held, related, 0, inHeld)
     assert(md.fileOf(held) == Z(-1) && md.fileOf(inHeld) == Z(-1) && md.containerOf(held) == Z(-1))
     assert(md.position(held).isEmpty)
+    // added to a file later: the element and what it contains are in that file
+    md.insertChild(0, owned, 0, held)
+    assert(md.fileOf(held) == Z(0) && md.fileOf(inHeld) == Z(0))
   }
 
   "a child can be added only once" in {
-    val md = Model.create(ISZ(fileA()))
+    val md = Model.create(ISZ(fileA()), ISZ(T))
     val x = md.newElement(Member, 0)
     md.insertChild(0, owned, 0, x)
     val msg = try { md.insertChild(1, owned, 0, x); "" } catch { case t: Throwable => t.getMessage }

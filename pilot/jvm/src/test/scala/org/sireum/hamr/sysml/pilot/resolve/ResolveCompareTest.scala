@@ -12,7 +12,7 @@ import org.sireum.test._
   * layout folder) lists it: each set of files loaded in the pilot's order (its O lines), its listed files resolved
   * in order, and each reference of their elements compared (by element, feature and index). Runs only when
   * KERML_PILOT_DUMPS names a folder with the <name>-resolved.txt listings. Until phase 2 is done it reports how many
-  * match, by kind of reference, and fails only if none does. */
+  * match, by kind of reference, and fails if fewer match than the floor given for the set. */
 class ResolveCompareTest extends TestSuite {
 
   val t: ClassTable = Metamodel.table
@@ -66,7 +66,9 @@ class ResolveCompareTest extends TestSuite {
     else if (label.startsWith("aadl:")) aadlDir / label.substring(5)
     else root / label
 
-  def compare(listing: Os.Path, root: Os.Path): Unit = {
+  /** Compares, and fails if fewer than floor references match (the count reached so far, so that a change that
+    * makes fewer match fails; raise it as more do). */
+  def compare(listing: Os.Path, root: Os.Path, floor: Int): Unit = {
     assert(listing.exists, s"$listing does not exist")
     val sets = readSets(listing)
     var total = 0
@@ -74,6 +76,8 @@ class ResolveCompareTest extends TestSuite {
     var kinds = Predef.Map[Predef.String, (Int, Int)]() // kind -> (matched, total)
     var examples = Predef.Map[Predef.String, Vector[Predef.String]]()
     var missingFiles = 0
+    // the pilot's index provider is one per process: loaded in the first set, it stays for the next ones
+    var indexLoaded: B = F
     val t0 = System.nanoTime()
     for (set <- sets) {
       // the set's files, in the pilot's order
@@ -84,15 +88,23 @@ class ResolveCompareTest extends TestSuite {
       val loaded = Loader.loadAll(cache, ISZ(inputs: _*), Z(Runtime.getRuntime.availableProcessors))
       val ok = set.order.indices.filter(i => loaded(i).fileOpt.nonEmpty)
       missingFiles += set.order.size - ok.size
-      val md = Model.create(ISZ(ok.map(i => loaded(i).fileOpt.get): _*))
+      val r = Resolver.create(Model.create(ISZ(ok.map(i => loaded(i).fileOpt.get): _*),
+        ISZ(ok.map(i => inputs(i).isSysML): _*)), index, indexLoaded)
       val labels = ok.map(set.order(_))
       val fileOf = labels.zipWithIndex.toMap
-      val r = Resolver.create(md, index)
       for ((f, _) <- set.files if fileOf.contains(f)) r.resolveFile(fileOf(f))
+      indexLoaded = r.indexLoaded
+      val md = r.md
       def label(g: Z): Predef.String = {
         if (g < 0) "UNRESOLVED"
         else if (g >= md.loaded) s"(created ${g})"
         else { val k = md.fileOf(g).toInt; s"${labels(k)}#${(g - md.fileStart(k)).toInt}" }
+      }
+      // the references of a listed file HAMR does not load are all mismatches
+      for ((f, elems) <- set.files if !fileOf.contains(f); (_, refs) <- elems; _ <- refs) {
+        total += 1
+        val (m, n) = kinds.getOrElse("(file not loaded)", (0, 0))
+        kinds += "(file not loaded)" -> (m, n + 1)
       }
       for ((f, elems) <- set.files if fileOf.contains(f); (i, refs) <- elems; ((feature, index), target) <- refs) {
         val k = fileOf(f)
@@ -106,7 +118,10 @@ class ResolveCompareTest extends TestSuite {
             if (index >= rs.size) "(no reference)"
             else rs(index) match {
               case x: Ref.Known => label(x.target)
-              case _ => if (index < ns.size) label(r.links(ns(index)) match { case s if s >= 0 => s; case _ => -1 }) else "?"
+              case _ =>
+                // a failed link is UNRESOLVED, as the pilot's proxy after resolution; one never tried is not
+                if (index >= ns.size) "?"
+                else { val s = r.links(ns(index)); if (s >= 0) label(s) else if (s == Resolver.Failed) "UNRESOLVED" else s"(link state $s)" }
             }
           case _ => "(no feature)"
         }
@@ -125,7 +140,8 @@ class ResolveCompareTest extends TestSuite {
       println(f"   $k: $m of $n")
       for (e <- examples.getOrElse(k, Vector())) println(s"      $e")
     }
-    assert(matched > 0, listing.name)
+    if (matched > floor) println(s"   ($matched match, more than the floor $floor: raise it)")
+    assert(matched >= floor, s"${listing.name}: $matched match, fewer than $floor")
   }
 
   def dumps: scala.Option[Os.Path] = {
@@ -135,24 +151,24 @@ class ResolveCompareTest extends TestSuite {
   }
 
   "the standard library's references resolve as in the pilot" in {
-    for (d <- dumps) compare(d / "library-resolved.txt", pilotDir / "sysml.library")
+    for (d <- dumps) compare(d / "library-resolved.txt", pilotDir / "sysml.library", 30918)
   }
 
   "the KerML examples' references resolve as in the pilot" in {
-    for (d <- dumps) compare(d / "kerml-resolved.txt", pilotDir / "kerml")
+    for (d <- dumps) compare(d / "kerml-resolved.txt", pilotDir / "kerml", 3112)
   }
 
   "the SysML examples' references resolve as in the pilot" in {
-    for (d <- dumps) compare(d / "sysml-resolved.txt", pilotDir / "sysml")
+    for (d <- dumps) compare(d / "sysml-resolved.txt", pilotDir / "sysml", 15742)
   }
 
   "HAMR's code generator models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "codegen-resolved.txt").exists)
-      compare(d / "codegen-resolved.txt", hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models")
+      compare(d / "codegen-resolved.txt", hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models", 13167)
   }
 
   "HAMR's front end models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "frontend-resolved.txt").exists)
-      compare(d / "frontend-resolved.txt", hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models")
+      compare(d / "frontend-resolved.txt", hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", 23120)
   }
 }
