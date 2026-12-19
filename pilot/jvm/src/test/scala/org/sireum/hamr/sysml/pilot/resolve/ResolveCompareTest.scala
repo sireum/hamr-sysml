@@ -7,6 +7,7 @@ import org.sireum.hamr.sysml.kerml.xpect.XpectTestUtil
 import org.sireum.hamr.sysml.pilot.Loader
 import org.sireum.hamr.sysml.pilot.metamodel.Metamodel
 import org.sireum.test._
+import scala.jdk.CollectionConverters._
 
 /** Compares what each reference resolves to with what the pilot resolves it to, as PilotResolve (in the archive's
   * layout folder) lists it: each set of files loaded in the pilot's order (its O lines), its listed files resolved
@@ -75,7 +76,11 @@ class ResolveCompareTest extends TestSuite {
     var matched = 0
     var kinds = Predef.Map[Predef.String, (Int, Int)]() // kind -> (matched, total)
     var examples = Predef.Map[Predef.String, Vector[Predef.String]]()
+    var whys = Predef.Map[(Predef.String, Predef.String), Int]()
+    // KERML_RESOLVE_MISMATCHES=<file>: every mismatch is appended to it
+    var allMismatches = Vector[Predef.String]()
     var missingFiles = 0
+    var cycles = 0 // cyclic resolutions met (the pilot meets none)
     // the pilot's index provider is one per process: loaded in the first set, it stays for the next ones
     var indexLoaded: B = F
     val t0 = System.nanoTime()
@@ -94,6 +99,7 @@ class ResolveCompareTest extends TestSuite {
       val fileOf = labels.zipWithIndex.toMap
       for ((f, _) <- set.files if fileOf.contains(f)) r.resolveFile(fileOf(f))
       indexLoaded = r.indexLoaded
+      cycles += r.cycles.toInt
       val md = r.md
       def label(g: Z): Predef.String = {
         if (g < 0) "UNRESOLVED"
@@ -105,6 +111,23 @@ class ResolveCompareTest extends TestSuite {
         total += 1
         val (m, n) = kinds.getOrElse("(file not loaded)", (0, 0))
         kinds += "(file not loaded)" -> (m, n + 1)
+      }
+      // KERML_RESOLVE_DEBUG=<file label>#<element>,...: those elements' references, ours and the pilot's, and our
+      // implied general types
+      for (d <- scala.Option(System.getenv("KERML_RESOLVE_DEBUG")).toSeq; item <- d.split(",")) {
+        val Array(f, i) = item.split("#")
+        if (fileOf.contains(f)) {
+          val g = md.fileStart(fileOf(f)) + i.toInt
+          val c = md.classOf(g)
+          println(s"   DEBUG $item ${t.classes(c).name}")
+          for (((feature, index), target) <- set.files.toMap.getOrElse(f, Predef.Map[Int, Refs]()).getOrElse(i.toInt, Predef.Map())) {
+            val fid = t.featureId(c, String(feature)).get
+            val ns = md.refNumbers(g, fid)
+            val ours = if (index < ns.size) { val x = r.links(ns(index)); if (x >= 0) label(x) else s"(state $x)" } else "(known)"
+            println(s"      $feature[$index]: ours $ours, pilot $target")
+          }
+          println(s"      implied: ${Implied.state(r, g)}  ${Implied.implicitGeneralTypes(r, g).elements.map(label)}")
+        }
       }
       for ((f, elems) <- set.files if fileOf.contains(f); (i, refs) <- elems; ((feature, index), target) <- refs) {
         val k = fileOf(f)
@@ -130,16 +153,23 @@ class ResolveCompareTest extends TestSuite {
         if (ours == target) { matched += 1; kinds += kind -> (m + 1, n + 1) }
         else {
           kinds += kind -> (m, n + 1)
+          val why = if (ours == "UNRESOLVED") "ours unresolved" else if (target == "UNRESOLVED") "pilot's unresolved" else "other target"
+          whys += (kind, why) -> (whys.getOrElse((kind, why), 0) + 1)
+          allMismatches :+= s"${listing.name}\t$kind\t$f #$i\t$feature[$index]\tours $ours\tpilot $target"
           val ex = examples.getOrElse(kind, Vector())
           if (ex.size < 3) examples += kind -> (ex :+ s"$f #$i: ours $ours, pilot $target")
         }
       }
     }
-    println(f"${listing.name}: ${sets.size} sets, $total references, $matched match (${100.0 * matched / scala.math.max(total, 1)}%.1f%%); $missingFiles files HAMR does not load; ${(System.nanoTime() - t0) / 1e9}%.1f s")
+    println(f"${listing.name}: ${sets.size} sets, $total references, $matched match (${100.0 * matched / scala.math.max(total, 1)}%.1f%%); $missingFiles files HAMR does not load; $cycles cyclic resolutions; ${(System.nanoTime() - t0) / 1e9}%.1f s")
     for ((k, (m, n)) <- kinds.toSeq.sortBy { case (_, (m, n)) => -(n - m) }.take(25) if n > m) {
-      println(f"   $k: $m of $n")
+      val split = whys.filter(_._1._1 == k).map { case ((_, w), c) => s"$c $w" }.toSeq.sorted.mkString(", ")
+      println(f"   $k: $m of $n ($split)")
       for (e <- examples.getOrElse(k, Vector())) println(s"      $e")
     }
+    for (out <- scala.Option(System.getenv("KERML_RESOLVE_MISMATCHES")))
+      java.nio.file.Files.write(java.nio.file.Paths.get(out), allMismatches.asJava.asInstanceOf[java.util.List[Predef.String]],
+        java.nio.charset.StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND)
     if (matched > floor) println(s"   ($matched match, more than the floor $floor: raise it)")
     assert(matched >= floor, s"${listing.name}: $matched match, fewer than $floor")
   }
@@ -151,15 +181,15 @@ class ResolveCompareTest extends TestSuite {
   }
 
   "the standard library's references resolve as in the pilot" in {
-    for (d <- dumps) compare(d / "library-resolved.txt", pilotDir / "sysml.library", 31061)
+    for (d <- dumps) compare(d / "library-resolved.txt", pilotDir / "sysml.library", 31064)
   }
 
   "the KerML examples' references resolve as in the pilot" in {
-    for (d <- dumps) compare(d / "kerml-resolved.txt", pilotDir / "kerml", 3213)
+    for (d <- dumps) compare(d / "kerml-resolved.txt", pilotDir / "kerml", 3222)
   }
 
   "the SysML examples' references resolve as in the pilot" in {
-    for (d <- dumps) compare(d / "sysml-resolved.txt", pilotDir / "sysml", 15924)
+    for (d <- dumps) compare(d / "sysml-resolved.txt", pilotDir / "sysml", 16294)
   }
 
   "HAMR's code generator models' references resolve as in the pilot" in {
@@ -169,6 +199,6 @@ class ResolveCompareTest extends TestSuite {
 
   "HAMR's front end models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "frontend-resolved.txt").exists)
-      compare(d / "frontend-resolved.txt", hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", 23403)
+      compare(d / "frontend-resolved.txt", hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", 23782)
   }
 }

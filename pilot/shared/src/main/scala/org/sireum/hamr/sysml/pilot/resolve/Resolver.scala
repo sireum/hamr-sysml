@@ -24,7 +24,8 @@
  * KerML/SysML front end: KerMLResourceValidator.resolveProxies (org.omg.kerml.xtext/.../validation), with how
  * Xtext's LazyLinkingResource and LinkingService resolve a proxy and EcoreUtil2.resolveLazyCrossReferences visits
  * the references (Eclipse Xtext, Eclipse Public License 2.0). Changed: link states in arrays instead of proxies and
- * unresolvable URI fragments; a cyclic resolution of a reference is not unwound by an exception (see link).
+ * unresolvable URI fragments; a cyclic resolution of a reference (past Xtext's limit of nested resolutions) is
+ * not unwound by an exception (see link).
  *****************************************************************************/
 package org.sireum.hamr.sysml.pilot.resolve
 
@@ -41,6 +42,10 @@ object Resolver {
   val Failed: Z = -2
   /** A reference being resolved. */
   val Resolving: Z = -3
+
+  /** Nested resolutions past which Xtext checks for cyclic linking (LazyLinkingResource's
+    * cyclicLinkingDectectionCounterLimit). */
+  val cyclicLinkingLimit: Z = 100
 
   /** An unresolved proxy, where a list of elements (such as the features a feature redefines) keeps it: it is no
     * element, and has no name. */
@@ -67,7 +72,8 @@ object Resolver {
       links = MSZ.create(owners.size, Unresolved), visited = HashSet.empty, cycled = HashSet.empty,
       exports = MSZ.create(md.files.size, None()), effectiveNames = HashMap.empty, effectiveShortNames = HashMap.empty,
       indexLoaded = indexLoaded, implied = HashMap.empty, qnIndex = None(), nonPrivateCache = HashMap.empty,
-      inheritedCache = HashMap.empty, redefinedByTypeCache = HashMap.empty, featureMembershipCache = HashMap.empty)
+      inheritedCache = HashMap.empty, redefinedByTypeCache = HashMap.empty, featureMembershipCache = HashMap.empty,
+      cycles = 0, transformed = HashSet.empty, linkDepth = 0, resolving = HashSet.empty)
   }
 }
 
@@ -75,7 +81,9 @@ object Resolver {
   * Unresolved, Failed, Resolving, or the element it resolved to), the scope provider's set of visited elements
   * (KerMLScopeProvider.visited: memberships, imports, specializations and the like skipped while they are being
   * resolved), each file's exported top-level names, and the features' effective names computed from their naming
-  * features (FeatureAdapter's cache). */
+  * features (FeatureAdapter's cache); the nesting of resolutions and, past Xtext's limit, the references being
+  * resolved (LazyLinkingResource's cyclic linking detection), with the cyclic resolutions met; the adapters'
+  * caches and implied general types, and the elements transformed. */
 @record class Resolver(val md: Model,
                        val index: Option[LibraryIndex],
                        val refOwner: ISZ[Z],
@@ -92,7 +100,11 @@ object Resolver {
                        var nonPrivateCache: HashMap[Z, ISZ[Z]],
                        var inheritedCache: HashMap[Z, ISZ[Z]],
                        var redefinedByTypeCache: HashMap[Z, ISZ[Z]],
-                       var featureMembershipCache: HashMap[Z, ISZ[Z]]) {
+                       var featureMembershipCache: HashMap[Z, ISZ[Z]],
+                       var cycles: Z,
+                       var transformed: HashSet[Z],
+                       var linkDepth: Z,
+                       var resolving: HashSet[Z]) {
 
   @pure def t: ClassTable = {
     return Metamodel.table
@@ -169,20 +181,20 @@ object Resolver {
 
   /** The target of reference n, resolving it if it is not yet (LazyLinkingResource.getEObject): -1 if it does not
     * resolve. A failed reference is not tried again until its file's failures are cleared. A reference read again
-    * while it is being resolved is a cyclic resolution: Xtext then throws, unwinding every search back to that
+    * while it is being resolved is resolved again, inside the first resolution: Xtext checks for cyclic linking only
+    * past 100 nested resolutions, and below that the scope provider's visited elements end the recursion. Past
+    * them, a reference met again is a cyclic resolution: Xtext then throws, unwinding every search back to that
     * reference's own resolution, which fails; here the inner read gets nothing, and the outer resolution fails
     * whatever it finds (the searches in between finish, which the pilot's do not; the pilot meets no cyclic
-    * resolution on the standard library, its examples or HAMR's models). */
+    * resolution on the standard library, its examples or HAMR's models, and cycles counts the port's). When the
+    * inner resolution links the reference and the outer one then finds nothing, the link stays (EMF's list holds
+    * it), but the outer read gets nothing. */
   def link(n: Z): Z = {
     val s = links(n)
     if (s >= 0) {
       return s
     }
     if (s == Resolver.Failed) {
-      return -1
-    }
-    if (s == Resolver.Resolving) {
-      cycled = cycled + n
       return -1
     }
     val spelling: String = md.ref(n) match {
@@ -192,18 +204,33 @@ object Resolver {
         links(n) = r.target
         return r.target
     }
+    linkDepth = linkDepth + 1
+    val tracked = linkDepth > Resolver.cyclicLinkingLimit
+    if (tracked) {
+      if (resolving.contains(n)) {
+        linkDepth = linkDepth - 1
+        cycled = cycled + n
+        cycles = cycles + 1
+        return -1
+      }
+      resolving = resolving + n
+    }
     links(n) = Resolver.Resolving
-    val g = refOwner(n)
-    val f = refFeature(n)
-    val target = Scopes.linkedObject(this, g, f, spelling)
+    val target = Scopes.linkedObject(r = this, context = refOwner(n), feature = refFeature(n), spelling = spelling)
+    if (tracked) {
+      resolving = resolving - n
+    }
+    linkDepth = linkDepth - 1
     if (cycled.contains(n)) {
       cycled = cycled - n
       links(n) = Resolver.Failed
       return -1
     }
     // the linked object must be of the reference's type
-    if (target < 0 || !t.isSubclass(md.classOf(target), t.features(f).typ)) {
-      links(n) = Resolver.Failed
+    if (target < 0 || !t.isSubclass(md.classOf(target), t.features(refFeature(n)).typ)) {
+      if (links(n) < 0) {
+        links(n) = Resolver.Failed
+      }
       return -1
     }
     links(n) = target
@@ -212,9 +239,13 @@ object Resolver {
 
   /** KerMLResourceValidator.resolveProxies for file k: its failed references cleared (clearUnresolvableURIFragments),
     * then every reference of its elements resolved, elements in containment pre-order, each element's references
-    * feature by feature in the metamodel's order (EcoreUtil2.resolveLazyCrossReferences). TO DO (phase 2 step 5):
-    * transformation (ElementUtil.transformAll) first. */
+    * feature by feature in the metamodel's order (EcoreUtil2.resolveLazyCrossReferences); before them, the file is
+    * transformed (ElementUtil.transformAll). */
   def resolveFile(k: Z): Unit = {
+    // transformAll(resource): the file's root and what it owns
+    if (md.fileStart(k) < md.fileStart(k + 1)) {
+      Transform.transformAll(this, md.fileStart(k))
+    }
     val start = md.refStart(k)
     val end = md.refStart(k + 1)
     for (n <- start until end if links(n) == Resolver.Failed) {

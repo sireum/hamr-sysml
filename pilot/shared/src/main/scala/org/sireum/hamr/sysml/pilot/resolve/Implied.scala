@@ -204,6 +204,14 @@ object Implied {
     * TO DO (step 5c): the overrides of AcceptActionUsage, ConstraintUsage, FlowEnd, OperatorExpression,
     * SatisfyRequirementUsage, SendActionUsage, TerminateActionUsage and TriggerInvocationExpression. */
   def computeImplicitGeneralTypes(r: Resolver, g: Z): Unit = {
+    if (Adapters.adapterIs(r, g, Cls.OperatorExpression)) {
+      // OperatorExpressionAdapter: typed by the operator's library function
+      operator(r, g) match {
+        case Some(op) => addImplicitGeneralType(r = r, g = g, kind = Cls.FeatureTyping,
+          general = libraryType(r, operatorQualifiedNames(op)))
+        case _ =>
+      }
+    }
     if (Adapters.adapterIs(r, g, Cls.Feature)) {
       addComputedRedefinitions(r, g, -1)
     }
@@ -218,16 +226,47 @@ object Implied {
     }
   }
 
-  /** addDefaultGeneralType, by the adapter's override. TO DO (step 5c): the 26 other adapters that override it. */
+  /** addDefaultGeneralType, by the adapter's override: InvocationExpression's, Expression's, Feature's, else
+    * Type's. TO DO (step 5c): the other adapters that override it. */
   def addDefaultGeneralType(r: Resolver, g: Z): Unit = {
-    if (Adapters.adapterIs(r, g, Cls.Feature)) {
-      // FeatureAdapter: TO DO (step 5b): addOwnedCrossFeatureSpecialization, addBoundValueSubsetting and
-      // addCrossingSpecialization, which create features (FeatureUtil.chainFeatures)
-      typeAddDefaultGeneralType(r, g)
-      addParticipantSubsetting(r, g)
+    val a = Adapters.overriding(r, g, ISZ(Cls.InvocationExpression, Cls.Expression, Cls.Feature))
+    if (a == Cls.InvocationExpression) {
+      // InvocationExpressionAdapter: as an expression, then specialized by what it instantiates
+      expressionAddDefaultGeneralType(r, g)
+      val it = instantiatedType(r, g)
+      if (it >= 0) {
+        val kind: Z = if (Derived.isA(r, it, Cls.Feature)) Cls.Subsetting else Cls.FeatureTyping
+        addImplicitGeneralType(r = r, g = g, kind = kind, general = it)
+      }
+    } else if (a == Cls.Expression) {
+      expressionAddDefaultGeneralType(r, g)
+    } else if (a == Cls.Feature) {
+      featureAddDefaultGeneralType(r, g)
     } else {
       typeAddDefaultGeneralType(r, g)
     }
+  }
+
+  /** ExpressionAdapter.addDefaultGeneralType: as a feature, then the performance kinds that apply. */
+  def expressionAddDefaultGeneralType(r: Resolver, g: Z): Unit = {
+    featureAddDefaultGeneralType(r, g)
+    if (isStructureOwnedComposite(r, g)) {
+      addDefaultGeneralTypeOfKind(r, g, "ownedPerformance")
+    }
+    if (isBehaviorOwnedComposite(r, g)) {
+      addDefaultGeneralTypeOfKind(r, g, "subperformance")
+    }
+    if (isBehaviorOwned(r, g)) {
+      addDefaultGeneralTypeOfKind(r, g, "enclosedPerformance")
+    }
+  }
+
+  /** FeatureAdapter.addDefaultGeneralType */
+  def featureAddDefaultGeneralType(r: Resolver, g: Z): Unit = {
+    // TO DO (step 5b): addOwnedCrossFeatureSpecialization, addBoundValueSubsetting and addCrossingSpecialization,
+    // which create features (FeatureUtil.chainFeatures)
+    typeAddDefaultGeneralType(r, g)
+    addParticipantSubsetting(r, g)
   }
 
   /** TypeAdapter.addDefaultGeneralType: the base types (from semantic metadata), then the default supertype. */
@@ -268,7 +307,20 @@ object Implied {
     * place; TypeAdapter's is "base". TO DO (step 5c): the 31 other adapters that override it. */
   def defaultSupertype(r: Resolver, g: Z): Option[String] = {
     val c = r.md.classOf(g)
-    if (Adapters.adapterIs(r, g, Cls.Feature)) {
+    val a = Adapters.overriding(r, g, ISZ(Cls.Expression, Cls.Step, Cls.Feature))
+    if (a == Cls.Expression) {
+      return Adapters.defaultSupertypeFor(c, "base")
+    }
+    if (a == Cls.Step) {
+      val kind: String =
+        if (isStructureOwnedComposite(r, g)) "ownedPerformance"
+        else if (isBehaviorOwnedComposite(r, g)) "subperformance"
+        else if (isBehaviorOwned(r, g)) "enclosedPerformance"
+        else if (isIncomingTransfer(r, g)) "incomingTransfer"
+        else "base"
+      return Adapters.defaultSupertypeFor(c, kind)
+    }
+    if (a == Cls.Feature) {
       val kind: String =
         if (hasStructureType(r, g)) (if (isSubobject(r, g)) "subobject" else "object")
         else if (hasClassType(r, g)) (if (isSuboccurrence(r, g)) "suboccurrence" else if (isPortion(r, g)) "portion" else "occurrence")
@@ -323,6 +375,79 @@ object Implied {
     val o = Derived.owningType(r, f)
     return Derived.bool(r, f, Feat.Feature_isPortion) &&
       (Derived.isA(r, o, Cls.Class) || (Derived.isA(r, o, Cls.Feature) && hasClassType(r, o)))
+  }
+
+  /** FeatureAdapter.isBehaviorOwned (FeatureUtil.isPerformanceFeature): owned by a behavior or step. */
+  def isBehaviorOwned(r: Resolver, f: Z): B = {
+    val o = Derived.owningType(r, f)
+    return Derived.isA(r, o, Cls.Behavior) || Derived.isA(r, o, Cls.Step)
+  }
+
+  def isBehaviorOwnedComposite(r: Resolver, f: Z): B = {
+    return isBehaviorOwned(r, f) && Derived.bool(r, f, Feat.Feature_isComposite)
+  }
+
+  /** FeatureAdapter.isStructureOwnedComposite */
+  def isStructureOwnedComposite(r: Resolver, f: Z): B = {
+    val o = Derived.owningType(r, f)
+    return Derived.bool(r, f, Feat.Feature_isComposite) &&
+      (Derived.isA(r, o, Cls.Structure) || (Derived.isA(r, o, Cls.Feature) && hasStructureType(r, o)))
+  }
+
+  /** StepAdapter.isIncomingTransfer: an owned feature is a payload feature. */
+  def isIncomingTransfer(r: Resolver, f: Z): B = {
+    for (x <- Inheritance.ownedFeatures(r, f) if Derived.isA(r, x, Cls.PayloadFeature)) {
+      return T
+    }
+    return F
+  }
+
+  /** OperatorExpression.operator: the value written, else the class's (phase 1's Initialization). */
+  def operator(r: Resolver, e: Z): Option[String] = {
+    Derived.str(r, e, Feat.OperatorExpression_operator) match {
+      case Some(op) => return Some(op)
+      case _ =>
+    }
+    org.sireum.hamr.sysml.pilot.build.Initialization.default(r.md.classOf(e), Feat.OperatorExpression_operator) match {
+      case Some(v: org.sireum.hamr.sysml.kerml.model.Value.Str) => return Some(v.value)
+      case _ => return None()
+    }
+  }
+
+  /** ExpressionUtil.getOperatorQualifiedNames: the operator in each library package of functions. */
+  @pure def operatorQualifiedNames(op: String): ISZ[String] = {
+    return for (p <- ISZ[String]("BaseFunctions", "DataFunctions", "ControlFunctions")) yield st"$p::'$op'".render
+  }
+
+  /** InstantiationExpression.instantiatedType(), by the class's delegate: an operator expression's library function,
+    * a trigger's library type for its kind, else the first member element of a membership that is not a feature
+    * membership, if a type. */
+  def instantiatedType(r: Resolver, e: Z): Z = {
+    val c = Naming.implementingClass(r, e, ISZ(Cls.OperatorExpression, Cls.TriggerInvocationExpression, Cls.InstantiationExpression))
+    if (c == Cls.OperatorExpression) {
+      operator(r, e) match {
+        case Some(op) => return libraryType(r, operatorQualifiedNames(op))
+        case _ => return -1
+      }
+    } else if (c == Cls.TriggerInvocationExpression) {
+      r.md.value(e, Feat.TriggerInvocationExpression_kind) match {
+        case Some(v: org.sireum.hamr.sysml.kerml.model.Value.Enum) =>
+          val kind = t.enums(t.features(Feat.TriggerInvocationExpression_kind).typ).literals(v.literal)
+          Adapters.defaultSupertypeFor(r.md.classOf(e), kind) match {
+            case Some(n) => return libraryType(r, ISZ(n))
+            case _ => return -1
+          }
+        case _ => return -1
+      }
+    } else {
+      for (m <- Derived.ownedMemberships(r, e) if !Derived.isA(r, m, Cls.FeatureMembership)) {
+        val me = Derived.memberElement(r, m)
+        if (me >= 0) {
+          return if (Derived.isA(r, me, Cls.Type)) me else -1
+        }
+      }
+      return -1
+    }
   }
 
   /** FeatureAdapter.isAssociationEnd: an end of an association or connector (Feature.endOwningType). */

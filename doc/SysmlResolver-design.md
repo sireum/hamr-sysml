@@ -939,7 +939,10 @@ fragments):
   `LibraryNamespaces.canContainMember`).
 - **Link states and cycles:** a resolved link replaces its proxy; a failed one is recorded as an unresolvable
   URI fragment until the validator clears them; Xtext detects cyclic resolution of one reference, separately
-  from the scope provider's set of visited elements (F4, rule 5). Adapter caches are cleared by their own
+  from the scope provider's set of visited elements (F4, rule 5), but only past 100 nested resolutions
+  (`cyclicLinkingDectectionCounterLimit`): below that, a reference read while it is being resolved is resolved
+  again inside its first resolution, and the scope provider's visited elements end the recursion (as in
+  `SelfLink::thisThing`'s `crosses sameThing.self`, found while the library is transformed). Adapter caches are cleared by their own
   rules, and reading some derived properties recomputes (`getAllRedefinedFeatures`, implicit general types).
 
 **The port's structure** (D2):

@@ -1,0 +1,152 @@
+// #Sireum
+/*****************************************************************************
+ * SysML 2 Pilot Implementation
+ * Copyright (c) 2021-2026 Model Driven Solutions, Inc.
+ * Copyright (c) 2026 Obeo
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the Eclipse Public License as published by
+ * the Eclipse Foundation, version 2 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * Eclipse Public License for more details.
+ *
+ * You should have received a copy of the Eclipse Public License
+ * along with this program.  If not, see <https://www.eclipse.org/legal/epl-2.0/>.
+ *
+ * @license EPL-2.0 <http://spdx.org/licenses/EPL-2.0>
+ *
+ * Translated to Slang and changed from the SysML v2 Pilot Implementation, release 2026-10, by HAMR's
+ * KerML/SysML front end: ElementUtil.transformAll and transform (org.omg.sysml.logic/.../util), the adapters'
+ * transform, doTransform and clearCaches (ElementAdapter, NamespaceAdapter, TypeAdapter, FeatureAdapter,
+ * UsageAdapter), TypeAdapter.removeUnnecessaryImplicitGeneralTypes and specializesExcludingTarget, and
+ * TypeUtil.specializes, each (c) Model Driven Solutions, Inc. (and 2026 Obeo). Changed: an adapter's state is the
+ * resolver's.
+ *****************************************************************************/
+package org.sireum.hamr.sysml.pilot.resolve
+
+import org.sireum._
+import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat}
+
+object Transform {
+
+  /** ElementUtil.transformAll(root, false): the element, then those owned through its owned relationships (the
+    * relationships themselves are not transformed here). */
+  def transformAll(r: Resolver, root: Z): Unit = {
+    transform(r, root)
+    for (rel <- Derived.ownedRelationships(r, root); e <- Derived.ownedRelatedElements(r, rel)) {
+      transformAll(r, e)
+    }
+  }
+
+  /** ElementAdapter.transform: doTransform, once. */
+  def transform(r: Resolver, g: Z): Unit = {
+    if (!r.transformed.contains(g)) {
+      r.transformed = r.transformed + g
+      doTransform(r, g)
+    }
+  }
+
+  /** doTransform, by the adapter. FeatureAdapter: featuring type and value connector (TO DO, phase 2 step 5b),
+    * computed redefinitions forced, then TypeAdapter's (NamespaceAdapter's additional members, ElementAdapter's
+    * caches cleared; then the implicit general types computed and the unnecessary ones removed), then the owned
+    * cross feature's featuring (TO DO, 5b). TO DO (step 5c): the other adapters' doTransform. */
+  def doTransform(r: Resolver, g: Z): Unit = {
+    val isFeature = Adapters.adapterIs(r, g, Cls.Feature)
+    if (isFeature) {
+      // forceComputeRedefinitions
+      val s = Implied.state(r, g)
+      Implied.setState(r, g, s(computeRedefinitions = s.addAllowed))
+    }
+    if (Adapters.adapterIs(r, g, Cls.Namespace)) {
+      Transformations.addAdditionalMembersTo(r, g)
+    }
+    clearCaches(r, g)
+    if (Adapters.adapterIs(r, g, Cls.Type)) {
+      Implied.computeImplicitGeneralTypes(r, g)
+      removeUnnecessaryImplicitGeneralTypes(r, g)
+    }
+  }
+
+  /** clearCaches: TypeAdapter's inherited and non-private memberships, features redefined by the type and feature
+    * memberships; FeatureAdapter's stored effective names. */
+  def clearCaches(r: Resolver, g: Z): Unit = {
+    r.inheritedCache = r.inheritedCache -- ISZ(g)
+    r.nonPrivateCache = r.nonPrivateCache -- ISZ(g)
+    r.redefinedByTypeCache = r.redefinedByTypeCache -- ISZ(g)
+    r.featureMembershipCache = r.featureMembershipCache -- ISZ(g)
+    r.effectiveNames = r.effectiveNames -- ISZ(g)
+    r.effectiveShortNames = r.effectiveShortNames -- ISZ(g)
+  }
+
+  /** TypeAdapter.removeUnnecessaryImplicitGeneralTypes: implied redefinitions of features the type redefines
+    * explicitly, and other implied general types that a declared general type or another implied one specializes,
+    * are removed; then no more can be added. */
+  def removeUnnecessaryImplicitGeneralTypes(r: Resolver, t: Z): Unit = {
+    var generals = ISZ[Z]()
+    var redefined = ISZ[Z]()
+    for (s <- Derived.ownedSpecializations(r, t)) {
+      val general = r.refValue(s, Feat.Specialization_general)
+      if (general != t) {
+        generals = generals :+ general
+        if (Derived.isA(r, s, Cls.Redefinition)) {
+          redefined = redefined :+ general
+        }
+      }
+    }
+    val st = Implied.state(r, t)
+    var implicitGenerals = ISZ[Z]()
+    for (gs <- st.generals) {
+      implicitGenerals = implicitGenerals ++ gs
+    }
+    var kinds = ISZ[Z]()
+    var lists = ISZ[ISZ[Z]]()
+    for (i <- st.kinds.indices) {
+      val kind = st.kinds(i)
+      val kept: ISZ[Z] =
+        if (kind == Cls.Redefinition) for (gen <- st.generals(i) if !ops.ISZOps(redefined).contains(gen)) yield gen
+        else for (gen <- st.generals(i) if !(ops.ISZOps(generals).exists((x: Z) =>
+          specializesExcludingTarget(r = r, target = t, sub = x, sup = gen)) ||
+          ops.ISZOps(implicitGenerals).exists((x: Z) =>
+            x != gen && specializesExcludingTarget(r = r, target = t, sub = x, sup = gen)))) yield gen
+      if (kept.nonEmpty) {
+        kinds = kinds :+ kind
+        lists = lists :+ kept
+      }
+    }
+    Implied.setState(r, t, Implied.state(r, t)(kinds = kinds, generals = lists, addAllowed = F))
+  }
+
+  /** TypeAdapter.specializesExcludingTarget: the target counts as visited (a circle of specializations keeps its
+    * implied ones). */
+  def specializesExcludingTarget(r: Resolver, target: Z, sub: Z, sup: Z): B = {
+    val visited = Scopes.newSet
+    visited.add(target)
+    return specializes(r = r, sub = sub, sup = sup, visited = visited)
+  }
+
+  /** TypeUtil.specializes(subtype, supertype, visited): a conjugated type through its original type (with a new
+    * visited set, as the pilot's), else through its general types. */
+  def specializes(r: Resolver, sub: Z, sup: Z, visited: ZSet): B = {
+    if (sub == sup) {
+      return T
+    }
+    if (sub < 0) {
+      return F
+    }
+    visited.add(sub)
+    val conjugator = Derived.ownedConjugator(r, sub)
+    if (conjugator >= 0) {
+      val original = r.refValue(conjugator, Feat.Conjugation_originalType)
+      return !visited.contains(original) && specializes(r = r, sub = original, sup = sup, visited = Scopes.newSet)
+    }
+    for (x <- Inheritance.generalTypesOf(r = r, t = sub, excludeImplied = F, skip = -1) if !visited.contains(x)) {
+      if (specializes(r = r, sub = x, sup = sup, visited = visited)) {
+        return T
+      }
+    }
+    return F
+  }
+}

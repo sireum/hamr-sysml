@@ -98,11 +98,21 @@ object Derived {
   def ownedSpecializations(r: Resolver, typ: Z): ISZ[Z] = {
     var out = ISZ[Z]()
     for (x <- ownedRelationships(r, typ) if isA(r, x, Cls.Specialization)) {
-      if (r.refValue(x, Feat.Specialization_specific) == typ) {
+      if (specificOf(r, x) == typ) {
         out = out :+ x
       }
     }
     return out
+  }
+
+  /** Specialization.specific: stored (resolved), or, where a derived feature redefines it (a reference subsetting's
+    * referencingFeature, a cross subsetting's crossingFeature), the owning feature (Subsetting_owningFeature). */
+  def specificOf(r: Resolver, spec: Z): Z = {
+    if (t.storedFeature(r.md.classOf(spec), Feat.Specialization_specific) >= 0) {
+      return r.refValue(spec, Feat.Specialization_specific)
+    }
+    val o = owningRelatedElement(r, spec)
+    return if (isA(r, o, Cls.Feature)) o else -1
   }
 
   /** Type_ownedConjugator: the first owned conjugation. */
