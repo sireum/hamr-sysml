@@ -108,7 +108,7 @@ object Inheritance {
 
   /** getVisibleMemberships, by the adapter: NamespaceAdapter's (the public memberships, or all with includeAll; and
     * recursively those of the visible owned namespaces), with TypeAdapter's the inherited ones (public unless
-    * includeAll). */
+    * includeAll; a cached list is filtered in the cache, as the pilot's removeIf on it). */
   def visibleMemberships(r: Resolver, ns: Z, excluded: ZSet, isRecursive: B, includeAll: B): ISZ[Z] = {
     var vm = membershipsOfVisibility(r, ns, if (includeAll) -1 else VisibilityKind.PUBLIC, ZSet(excluded.s))
     if (isRecursive) {
@@ -123,11 +123,16 @@ object Inheritance {
     }
     if (Adapters.adapterIs(r, ns, Cls.Type)) {
       excluded.add(ns)
+      val cached = !isRecursive && r.inheritedCache.contains(ns)
       var inherited = inheritedMemberships(r = r, t = ns, excludedNamespaces = excluded, excludedTypes = Scopes.newSet,
         excludeImplied = isRecursive)
       excluded.remove(ns)
       if (!includeAll) {
         inherited = for (m <- inherited if Derived.visibility(r, m) == VisibilityKind.PUBLIC) yield m
+        if (cached) {
+          // the pilot's removeIf filters the cached list itself: later reads see it filtered
+          r.inheritedCache = r.inheritedCache + ns ~> inherited
+        }
       }
       vm = addAllUnique(vm, inherited)
     }
@@ -203,8 +208,10 @@ object Inheritance {
   def addNonPrivateMembership(r: Resolver, t: Z, acc: ISZ[Z], excludedNamespaces: ZSet, excludedTypes: ZSet,
                               excludeImplied: B): ISZ[Z] = {
     if (!excludedTypes.contains(t)) {
-      r.nonPrivateCache = r.nonPrivateCache + t ~> nonPrivateMembership(r = r, t = t,
-        excludedNamespaces = excludedNamespaces, excludedTypes = excludedTypes, excludeImplied = excludeImplied)
+      // computed before the cache is read again: the computation fills the cache for other types
+      val np = nonPrivateMembership(r = r, t = t, excludedNamespaces = excludedNamespaces,
+        excludedTypes = excludedTypes, excludeImplied = excludeImplied)
+      r.nonPrivateCache = r.nonPrivateCache + t ~> np
     }
     r.nonPrivateCache.get(t) match {
       case Some(np) => return addAllUnique(acc, np)
@@ -331,13 +338,14 @@ object Inheritance {
   // ---------------------------------------------------------------- types (FeatureAdapter)
 
   /** Feature.type (FeatureAdapter.getAllTypes, cached until the feature's caches are cleared): its types and those
-    * of its typing features, without the ones another of them specializes. */
+    * of its typing features, each once, without the ones another of them specializes. */
   def typesOf(r: Resolver, f: Z): ISZ[Z] = {
     r.typesCache.get(f) match {
       case Some(ts) => return ts
       case _ =>
     }
-    var types = collectTypes(r, f, Scopes.newSet)
+    // a unique list, as the pilot's: a type added again is not
+    var types = addAllUnique(ISZ(), collectTypes(r, f, Scopes.newSet))
     // removeRedundantTypes, from the last
     var i = types.size - 1
     while (i >= 0) {
@@ -597,16 +605,26 @@ object Inheritance {
   }
 
   /** FeatureAdapter.addRedefinitions: the feature at the same index among the relevant features of each general
-    * type of the owning type. */
+    * type of the owning type (getGeneralTypes, with ExpressionAdapter's override for transition guards). */
   def featureAddRedefinitions(r: Resolver, f: Z, skip: Z): Unit = {
     val typ = Derived.owningType(r, f)
     if (typ >= 0) {
       val own = relevantFeatures(r, f, typ)
       val i = ops.ISZOps(own).indexOf(f)
       if (i < own.size) {
+        // getGeneralTypes: ExpressionAdapter's, for a transition guard in its owning type, the library default of the
+        // type's class; else the general types, each once
         var generals = ISZ[Z]()
-        for (g <- generalTypesOf(r, typ, F, skip) if !ops.ISZOps(generals).contains(g)) {
-          generals = generals :+ g
+        if (Adapters.adapterIs(r, f, Cls.Expression) && isTransitionGuard(r, f)) {
+          val base: Z = Adapters.defaultSupertypeFor(r.md.classOf(typ), "base") match {
+            case Some(n) => Implied.libraryType(r, ISZ(n))
+            case _ => -1
+          }
+          generals = ISZ(base)
+        } else {
+          for (g <- generalTypesOf(r = r, t = typ, excludeImplied = F, skip = skip) if !ops.ISZOps(generals).contains(g)) {
+            generals = generals :+ g
+          }
         }
         for (general <- generals) {
           val features = relevantFeatures(r, f, general)

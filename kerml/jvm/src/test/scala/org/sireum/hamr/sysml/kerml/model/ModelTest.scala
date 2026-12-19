@@ -77,6 +77,12 @@ class ModelTest extends TestSuite {
     // values and references set
     md.setValue(6, name, Value.Str("c"))
     assert(md.value(6, name) == Some[Value](Value.Str("c")) && md.value(2, name) == Some[Value](Value.Str("a")))
+    // a value cleared: none, though the file has one
+    md.unsetValue(2, name)
+    assert(md.value(2, name).isEmpty && md.valuesOf(2, name).isEmpty &&
+      md.files(md.fileOf(2)).str(2 - md.fileStart(md.fileOf(2)), name) == Some(String("a")))
+    md.setValue(2, name, Value.Str("a"))
+    assert(md.value(2, name) == Some[Value](Value.Str("a")))
     md.setRefs(6, target, ISZ(Ref.Known(3)))
     assert(md.refsOf(6, target) == ISZ[Ref](Ref.Known(3)) && md.refNumbers(6, target).isEmpty)
     // the file is unchanged

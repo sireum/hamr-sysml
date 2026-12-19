@@ -37,8 +37,8 @@ object Model {
   *
   * Element g < loaded is element g - fileStart(k) of file k; elements created later (by resolution) are numbered
   * from loaded on, in the order created, and belong to a file (contained in it) or to none (held outside the
-  * model, as the pilot's adapters hold implied elements). Changes to elements (a child inserted, a value set, the
-  * references of a feature set) are kept here, beside the files, which never change; every accessor reads through
+  * model, as the pilot's adapters hold implied elements). Changes to elements (a child inserted, a value set or
+  * cleared, the references of a feature set) are kept here, beside the files, which never change; every accessor reads through
   * them. edited(g) says whether g has any change, so that an unchanged element costs no lookup.
   *
   * A reference written in a file is identified by its reference number: refStart(k) plus its index in file k's
@@ -55,7 +55,7 @@ object Model {
                     val newFile: Buffer[Z],
                     val edited: Buffer[B],
                     var childEdits: HashMap[Z, ISZ[Z]],
-                    var valueEdits: HashMap[Z, ISZ[(Z, Value)]],
+                    var valueEdits: HashMap[Z, ISZ[(Z, Option[Value])]],
                     var refEdits: HashMap[Z, ISZ[(Z, ISZ[Ref])]]) {
 
   @pure def size: Z = {
@@ -138,13 +138,13 @@ object Model {
     return for (c <- children(g) if containmentOf(c) == feature) yield c
   }
 
-  /** g's value for a single-valued feature: the one set, else the file's. */
+  /** g's value for a single-valued feature: the one set (none if cleared), else the file's. */
   @pure def value(g: Z, feature: Z): Option[Value] = {
     if (edited.data(g)) {
       valueEdits.get(g) match {
         case Some(vs) =>
           for (v <- vs if v._1 == feature) {
-            return Some(v._2)
+            return v._2
           }
         case _ =>
       }
@@ -156,13 +156,16 @@ object Model {
     return files(k).value(g - fileStart(k), feature)
   }
 
-  /** g's values for a feature, in order (those set replace the file's). */
+  /** g's values for a feature, in order (one set, or none if cleared, replaces the file's). */
   @pure def valuesOf(g: Z, feature: Z): ISZ[Value] = {
     if (edited.data(g)) {
       valueEdits.get(g) match {
         case Some(vs) =>
           for (v <- vs if v._1 == feature) {
-            return ISZ(v._2)
+            v._2 match {
+              case Some(x) => return ISZ(x)
+              case _ => return ISZ()
+            }
           }
         case _ =>
       }
@@ -305,7 +308,16 @@ object Model {
 
   /** Sets g's value for a single-valued feature. */
   def setValue(g: Z, feature: Z, v: Value): Unit = {
-    val old: ISZ[(Z, Value)] = valueEdits.get(g) match {
+    editValue(g, feature, Some(v))
+  }
+
+  /** Clears g's value for a feature (as setting an EMF attribute to null whose default is null). */
+  def unsetValue(g: Z, feature: Z): Unit = {
+    editValue(g, feature, None())
+  }
+
+  def editValue(g: Z, feature: Z, v: Option[Value]): Unit = {
+    val old: ISZ[(Z, Option[Value])] = valueEdits.get(g) match {
       case Some(vs) => for (x <- vs if x._1 != feature) yield x
       case _ => ISZ()
     }

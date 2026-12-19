@@ -208,7 +208,7 @@ object Transform {
   }
 
   /** FlowEndAdapter.addFlowFeatureDirection: the first owned feature takes the direction, in the flow end, of what
-    * its first owned redefinition redefines. (The pilot sets a direction that is null; here none is not set.) */
+    * its first owned redefinition redefines (none, if that has none there). */
   def addFlowFeatureDirection(r: Resolver, end: Z): Unit = {
     val fs = Inheritance.ownedFeatures(r, end)
     if (fs.isEmpty) {
@@ -220,6 +220,8 @@ object Transform {
         val d = Expressions.directionOf(r, end, redefined)
         if (d >= 0) {
           r.md.setValue(fs(0), Feat.Feature_direction, Value.Enum(d))
+        } else {
+          r.md.unsetValue(fs(0), Feat.Feature_direction)
         }
       }
       return
@@ -244,7 +246,7 @@ object Transform {
   }
 
   /** clearCaches: TypeAdapter's inherited and non-private memberships, features redefined by the type and feature
-    * memberships; FeatureAdapter's stored effective names and types. */
+    * memberships; FeatureAdapter's stored effective names, types and all redefined features. */
   def clearCaches(r: Resolver, g: Z): Unit = {
     r.inheritedCache = r.inheritedCache -- ISZ(g)
     r.nonPrivateCache = r.nonPrivateCache -- ISZ(g)
@@ -253,6 +255,7 @@ object Transform {
     r.effectiveNames = r.effectiveNames -- ISZ(g)
     r.effectiveShortNames = r.effectiveShortNames -- ISZ(g)
     r.typesCache = r.typesCache -- ISZ(g)
+    r.allRedefinedCache = r.allRedefinedCache -- ISZ(g)
   }
 
   /** TypeAdapter.removeUnnecessaryImplicitGeneralTypes: implied redefinitions of features the type redefines

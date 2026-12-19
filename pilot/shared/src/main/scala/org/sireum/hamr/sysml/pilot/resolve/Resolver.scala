@@ -73,7 +73,8 @@ object Resolver {
       exports = MSZ.create(md.files.size, None()), effectiveNames = HashMap.empty, effectiveShortNames = HashMap.empty,
       indexLoaded = indexLoaded, implied = HashMap.empty, qnIndex = None(), nonPrivateCache = HashMap.empty,
       inheritedCache = HashMap.empty, redefinedByTypeCache = HashMap.empty, featureMembershipCache = HashMap.empty,
-      cycles = 0, transformed = HashSet.empty, linkDepth = 0, resolving = HashSet.empty, typesCache = HashMap.empty)
+      cycles = 0, transformed = HashSet.empty, linkDepth = 0, resolving = HashSet.empty, typesCache = HashMap.empty,
+      allRedefinedCache = HashMap.empty)
   }
 }
 
@@ -83,7 +84,8 @@ object Resolver {
   * resolved), each file's exported top-level names, and the features' effective names computed from their naming
   * features (FeatureAdapter's cache); the nesting of resolutions and, past Xtext's limit, the references being
   * resolved (LazyLinkingResource's cyclic linking detection), with the cyclic resolutions met; the adapters'
-  * caches and implied general types (and features' types), and the elements transformed. */
+  * caches and implied general types (and features' types and all redefined features), and the elements
+  * transformed. */
 @record class Resolver(val md: Model,
                        val index: Option[LibraryIndex],
                        val refOwner: ISZ[Z],
@@ -105,7 +107,8 @@ object Resolver {
                        var transformed: HashSet[Z],
                        var linkDepth: Z,
                        var resolving: HashSet[Z],
-                       var typesCache: HashMap[Z, ISZ[Z]]) {
+                       var typesCache: HashMap[Z, ISZ[Z]],
+                       var allRedefinedCache: HashMap[Z, HashSet[Z]]) {
 
   @pure def t: ClassTable = {
     return Metamodel.table

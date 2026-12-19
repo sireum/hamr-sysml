@@ -35,8 +35,12 @@ class ResolveCompareTest extends TestSuite {
   /** One element's implied general types in the pilot: (specialization kind, target), in no order. */
   type Gens = Vector[(Predef.String, Predef.String)]
 
+  /** An element created since loading (in a file: "file#N<k>"; detached: "H(owner)slot[k]/path"): its class, its
+    * container's id and its index there, its references and its implied general types. */
+  case class PCreated(cls: Predef.String, container: Predef.String, index: Int, refs: Refs, gens: Gens)
+
   case class PSet(label: Predef.String, order: Vector[Predef.String], files: Vector[(Predef.String, Predef.Map[Int, Refs])],
-                  gens: Predef.Map[Predef.String, Predef.Map[Int, Gens]])
+                  gens: Predef.Map[Predef.String, Predef.Map[Int, Gens]], created: Predef.Map[Predef.String, PCreated])
 
   def readSets(path: Os.Path): Vector[PSet] = {
     var sets = Vector[PSet]()
@@ -47,25 +51,38 @@ class ResolveCompareTest extends TestSuite {
     var elems = Predef.Map[Int, Refs]()
     var gens = Predef.Map[Predef.String, Predef.Map[Int, Gens]]()
     var fileGens = Predef.Map[Int, Gens]()
+    var created = Predef.Map[Predef.String, PCreated]()
     var elem = -1
+    var createdId: Predef.String = null // the created element being read
+    var inDetached = false
     def endFile(): Unit = {
       if (file != null) { files :+= (file, elems); gens += file -> fileGens }
-      file = null; elems = Predef.Map(); fileGens = Predef.Map(); elem = -1
+      file = null; elems = Predef.Map(); fileGens = Predef.Map(); elem = -1; createdId = null
     }
     def endSet(): Unit = {
-      endFile(); if (label != null) sets :+= PSet(label = label, order = order, files = files, gens = gens); order = Vector(); files = Vector(); gens = Predef.Map()
+      endFile()
+      if (label != null) sets :+= PSet(label = label, order = order, files = files, gens = gens, created = created)
+      order = Vector(); files = Vector(); gens = Predef.Map(); created = Predef.Map(); inDetached = false
     }
+    def updateCreated(f: PCreated => PCreated): Unit = if (createdId != null) created += createdId -> f(created(createdId))
     for (line <- scala.io.Source.fromFile(path.value.value, "UTF-8").getLines()) {
       val p = line.split("\t", -1)
       p(0) match {
         case "S" => endSet(); label = p(1)
         case "O" => order :+= p(1)
-        case "F" => endFile(); file = p(1)
-        case "D" => endFile()
-        case "E" => elem = if (file != null && p(1).forall(_.isDigit)) p(1).toInt else -1
+        case "F" => endFile(); file = p(1); inDetached = false
+        case "D" => endFile(); inDetached = true
+        case "E" =>
+          elem = if (file != null && p(1).forall(_.isDigit)) p(1).toInt else -1
+          createdId = if (elem >= 0) null else if (inDetached) p(1) else if (file != null) s"$file#${p(1)}" else null
+          if (createdId != null)
+            created += createdId -> PCreated(cls = p(2), container = p(3), index = scala.util.Try(p(5).toInt).getOrElse(0),
+              refs = Predef.Map(), gens = Vector())
         case "R" if elem >= 0 =>
           elems += elem -> (elems.getOrElse(elem, Predef.Map()) + ((p(1), p(2).toInt) -> p(3)))
+        case "R" => updateCreated(c => c.copy(refs = c.refs + ((p(1), p(2).toInt) -> p(3))))
         case "G" if elem >= 0 => fileGens += elem -> (fileGens.getOrElse(elem, Vector()) :+ (p(1), p(2)))
+        case "G" => updateCreated(c => c.copy(gens = c.gens :+ (p(1), p(2))))
         case _ =>
       }
     }
@@ -80,9 +97,11 @@ class ResolveCompareTest extends TestSuite {
     else if (label.startsWith("aadl:")) aadlDir / label.substring(5)
     else root / label
 
-  /** Compares, and fails if fewer than floor references, or fewer than genFloor elements' implied general types,
-    * match (the counts reached so far, so that a change that makes fewer match fails; raise them as more do). */
-  def compare(listing: Os.Path, root: Os.Path, floor: Int, genFloor: Int): Unit = {
+  /** Compares, and fails if fewer than floor references, fewer than genFloor loaded elements' implied general types,
+    * or fewer than createdGenFloor created elements' implied general types match (the counts reached so far, so that
+    * a change that makes fewer match fails; raise them as more do). A created general type is compared by what it
+    * is (a feature chain by its chaining features), and created elements by the ids PilotResolve gives them. */
+  def compare(listing: Os.Path, root: Os.Path, floor: Int, genFloor: Int, createdGenFloor: Int): Unit = {
     assert(listing.exists, s"$listing does not exist")
     val sets = readSets(listing)
     var total = 0
@@ -100,6 +119,8 @@ class ResolveCompareTest extends TestSuite {
     var genEntries = 0
     var genEntriesMatched = 0
     var genByClass = Predef.Map[Predef.String, Int]()
+    var createdElems = 0
+    var createdElemsMatched = 0
     var genExamples = Predef.Map[Predef.String, Vector[Predef.String]]()
     // the pilot's index provider is one per process: loaded in the first set, it stays for the next ones
     var indexLoaded: B = F
@@ -149,35 +170,98 @@ class ResolveCompareTest extends TestSuite {
           println(s"      implied: ${Implied.state(r, g)}  ${Implied.implicitGeneralTypes(r, g).elements.map(label)}")
         }
       }
-      // each element's implied general types, as the pilot's adapters hold them after resolution (read without
-      // computing more); created targets are not told apart
-      def norm(x: Predef.String): Predef.String = if (x.startsWith("(created") || x.startsWith("N") || x.startsWith("H(")) "(created)" else x
+      // ids of created elements, as PilotResolve gives them: in a listed file, N<k> in containment pre-order; then
+      // detached graphs found in implied general types (kinds by name), in the listed files' elements, then in the
+      // detached graphs found (their roots, then their contents), each graph's elements by containment path
+      val ourIds = scala.collection.mutable.LinkedHashMap[Z, Predef.String]()
+      def preorder(g: Z): Vector[Z] = g +: md.children(g).elements.toVector.flatMap(preorder)
+      val listedPreorders = for ((f, _) <- set.files if fileOf.contains(f)) yield {
+        val pre = preorder(md.fileStart(fileOf(f)))
+        var added = 0
+        for (e <- pre if e >= md.loaded) { ourIds(e) = s"$f#N$added"; added += 1 }
+        pre
+      }
+      val detachedQueue = scala.collection.mutable.ArrayBuffer[Z]()
+      def ownedPath(x: Z, id: Predef.String): Unit = {
+        ourIds(x) = id
+        for (c <- md.children(x).elements) {
+          val feature = md.containmentOf(c)
+          val k = md.childrenOf(x, feature).elements.indexOf(c)
+          ownedPath(c, s"$id/${t.features(feature).name.value}[$k]")
+        }
+      }
+      def findDetached(g: Z): Unit = for (st <- r.implied.get(g).toIS.elements) {
+        for (j <- (0 until st.kinds.size.toInt).sortBy(j => t.classes(st.kinds(j)).name.value);
+             k <- 0 until st.generals(j).size.toInt) {
+          val x = st.generals(j)(k)
+          if (x >= md.loaded && !ourIds.contains(x) && md.containerOf(x) < 0 && md.fileOf(x) < 0) {
+            ownedPath(x, s"H(${lbl(g)})G.${t.classes(st.kinds(j)).name.value}[$k]")
+            detachedQueue += x
+          }
+        }
+      }
+      def lbl(g: Z): Predef.String = if (g < 0) "UNRESOLVED" else ourIds.getOrElse(g, label(g))
+      for (pre <- listedPreorders; e <- pre) findDetached(e)
+      var qi = 0
+      while (qi < detachedQueue.size) { preorder(detachedQueue(qi)).foreach(findDetached); qi += 1 }
+      // what a general type is: a created feature chain by its chaining features, another created element by its
+      // class, else its label
+      val pilotChainings: Predef.Map[Predef.String, Vector[Predef.String]] = set.created.toVector.
+        filter { case (_, c) => c.cls == "FeatureChaining" }.groupBy(_._2.container).
+        map { case (k, v) => k -> v.sortBy(_._2.index).map(_._1) }
+      def pDesc(x: Predef.String, depth: Int): Predef.String = set.created.get(x) match {
+        case scala.Some(c) if x.startsWith("H(") && depth < 8 => pilotChainings.get(x) match {
+          case scala.Some(chs) =>
+            chs.map(ch => pDesc(set.created(ch).refs.getOrElse(("chainingFeature", 0), "?"), depth + 1)).mkString("chain[", ",", "]")
+          case _ => s"(created ${c.cls})"
+        }
+        case _ => x
+      }
+      def oDesc(g: Z, depth: Int): Predef.String =
+        if (g >= md.loaded && !lbl(g).contains("#N") && depth < 8) {
+          val cs = Usages.chainingFeaturesOf(r, g)
+          if (cs.nonEmpty) cs.elements.map(c => oDesc(c, depth + 1)).mkString("chain[", ",", "]")
+          else s"(created ${t.classes(md.classOf(g)).name.value})"
+        } else lbl(g)
+      def oursGens(g: Z): Vector[(Predef.String, Predef.String)] = r.implied.get(g) match {
+        case Some(st) => (for (j <- 0 until st.kinds.size.toInt; x <- st.generals(j).elements)
+          yield (t.classes(st.kinds(j)).name.value, oDesc(x, 0))).toVector.sorted
+        case _ => Vector()
+      }
+      def compareGens(where: Predef.String, c: Predef.String, theirs0: Gens, ours: Vector[(Predef.String, Predef.String)],
+                      isCreated: Boolean): Unit = {
+        val theirs = theirs0.map { case (kd, x) => (kd, pDesc(x, 0)) }.sorted
+        if (theirs.nonEmpty || ours.nonEmpty) {
+          if (isCreated) createdElems += 1
+          else { genElems += 1; genEntries += theirs.size; genEntriesMatched += theirs.diff(theirs.diff(ours)).size }
+          if (theirs == ours) { if (isCreated) createdElemsMatched += 1 else genElemsMatched += 1 }
+          else {
+            val key = if (isCreated) s"$c (created)" else c
+            genByClass += key -> (genByClass.getOrElse(key, 0) + 1)
+            val ex = genExamples.getOrElse(key, Vector())
+            if (ex.size < 2) genExamples += key -> (ex :+ s"$where: ours ${ours.mkString(" ")}; pilot ${theirs.mkString(" ")}")
+            allMismatches :+= s"${listing.name}\tG $key\t$where\tgenerals\tours ${ours.mkString(" ")}\tpilot ${theirs.mkString(" ")}"
+          }
+        }
+      }
+      // each loaded element's implied general types, as the pilot's adapters hold them after resolution (read
+      // without computing more)
       for ((f, _) <- set.files if fileOf.contains(f)) {
         val k = fileOf(f)
         val pilotGens = set.gens.getOrElse(f, Predef.Map[Int, Gens]())
         for (i <- 0 until (md.fileStart(k + 1) - md.fileStart(k)).toInt) {
           val g = md.fileStart(k) + i
-          val theirs = pilotGens.getOrElse(i, Vector()).map { case (kd, x) => (kd, norm(x)) }.sorted
-          val ours: Vector[(Predef.String, Predef.String)] = r.implied.get(g) match {
-            case Some(st) => (for (j <- 0 until st.kinds.size.toInt; x <- st.generals(j).elements)
-              yield (t.classes(st.kinds(j)).name.value, norm(label(x)))).toVector.sorted
-            case _ => Vector()
-          }
-          if (theirs.nonEmpty || ours.nonEmpty) {
-            genElems += 1
-            genEntries += theirs.size
-            genEntriesMatched += theirs.diff(theirs.diff(ours)).size
-            if (theirs == ours) genElemsMatched += 1
-            else {
-              val c = t.classes(md.classOf(g)).name.value
-              genByClass += c -> (genByClass.getOrElse(c, 0) + 1)
-              val ex = genExamples.getOrElse(c, Vector())
-              val line = s"$f #$i: ours ${ours.mkString(" ")}; pilot ${theirs.mkString(" ")}"
-              if (ex.size < 2) genExamples += c -> (ex :+ line)
-              allMismatches :+= s"${listing.name}\tG $c\t$f #$i\tgenerals\tours ${ours.mkString(" ")}\tpilot ${theirs.mkString(" ")}"
-            }
-          }
+          compareGens(where = s"$f #$i", c = t.classes(md.classOf(g)).name.value, theirs0 = pilotGens.getOrElse(i, Vector()),
+            ours = oursGens(g), isCreated = false)
         }
+      }
+      // each created element's, by id (one the other side does not have has none)
+      val ourById = ourIds.map { case (g, id) => id -> g }
+      for (id <- (set.created.keySet.filter(id => fileOf.contains(id.split("#N")(0)) || id.startsWith("H(")) ++ ourById.keySet).toVector.sorted) {
+        val g = ourById.get(id)
+        val c = g.map(x => t.classes(md.classOf(x)).name.value).orElse(set.created.get(id).map(_.cls)).getOrElse("?")
+        compareGens(where = id, c = c, theirs0 = set.created.get(id).map(_.gens).getOrElse(Vector()),
+          ours = g.map(oursGens).getOrElse(Vector()), isCreated = true)
       }
       for ((f, elems) <- set.files if fileOf.contains(f); (i, refs) <- elems; ((feature, index), target) <- refs) {
         val k = fileOf(f)
@@ -217,7 +301,7 @@ class ResolveCompareTest extends TestSuite {
       println(f"   $k: $m of $n ($split)")
       for (e <- examples.getOrElse(k, Vector())) println(s"      $e")
     }
-    println(f"   implied general types: $genElemsMatched of $genElems elements match ($genEntriesMatched of $genEntries of the pilot's entries)")
+    println(f"   implied general types: $genElemsMatched of $genElems elements match ($genEntriesMatched of $genEntries of the pilot's entries); created elements: $createdElemsMatched of $createdElems match")
     for ((c, n) <- genByClass.toSeq.sortBy(-_._2).take(15)) {
       println(s"      $c: $n elements differ")
       for (e <- genExamples.getOrElse(c, Vector())) println(s"         $e")
@@ -229,6 +313,8 @@ class ResolveCompareTest extends TestSuite {
     assert(matched >= floor, s"${listing.name}: $matched match, fewer than $floor")
     if (genElemsMatched > genFloor) println(s"   ($genElemsMatched elements' implied general types match, more than the floor $genFloor: raise it)")
     assert(genElemsMatched >= genFloor, s"${listing.name}: $genElemsMatched elements' implied general types match, fewer than $genFloor")
+    if (createdElemsMatched > createdGenFloor) println(s"   ($createdElemsMatched created elements' implied general types match, more than the floor $createdGenFloor: raise it)")
+    assert(createdElemsMatched >= createdGenFloor, s"${listing.name}: $createdElemsMatched created elements' implied general types match, fewer than $createdGenFloor")
   }
 
   def dumps: scala.Option[Os.Path] = {
@@ -238,27 +324,31 @@ class ResolveCompareTest extends TestSuite {
   }
 
   "the standard library's references resolve as in the pilot" in {
-    for (d <- dumps) compare(listing = d / "library-resolved.txt", root = pilotDir / "sysml.library", floor = 31914, genFloor = 36017)
+    for (d <- dumps) compare(listing = d / "library-resolved.txt", root = pilotDir / "sysml.library",
+      floor = 31914, genFloor = 36017, createdGenFloor = 103)
   }
 
   "the KerML examples' references resolve as in the pilot" in {
-    for (d <- dumps) compare(listing = d / "kerml-resolved.txt", root = pilotDir / "kerml", floor = 3232, genFloor = 2706)
+    for (d <- dumps) compare(listing = d / "kerml-resolved.txt", root = pilotDir / "kerml",
+      floor = 3232, genFloor = 2706, createdGenFloor = 86)
   }
 
   "the SysML examples' references resolve as in the pilot" in {
-    for (d <- dumps) compare(listing = d / "sysml-resolved.txt", root = pilotDir / "sysml", floor = 16845, genFloor = 25218)
+    for (d <- dumps) compare(listing = d / "sysml-resolved.txt", root = pilotDir / "sysml",
+      floor = 16845, genFloor = 25218, createdGenFloor = 597)
   }
 
   "HAMR's code generator models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "codegen-resolved.txt").exists)
       compare(listing = d / "codegen-resolved.txt",
-        root = hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models", floor = 13167, genFloor = 9348)
+        root = hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models", floor = 13167, genFloor = 9348,
+        createdGenFloor = 0)
   }
 
   "HAMR's front end models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "frontend-resolved.txt").exists)
       compare(listing = d / "frontend-resolved.txt",
         root = hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", floor = 24343,
-        genFloor = 30773)
+        genFloor = 30773, createdGenFloor = 683)
   }
 }

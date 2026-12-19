@@ -167,10 +167,22 @@ object Implied {
     }
   }
 
-  /** TypeAdapter.isImplicitSpecializationFor. TO DO (step 5b): general types that are feature chains created
-    * for this type are equivalent when their chaining features are the same. */
-  @pure def isImplicitSpecializationFor(r: Resolver, g: Z, kind: Z, general: Z): B = {
-    return ops.ISZOps(implicitGeneralTypesOnly(r, g, kind)).contains(general)
+  /** TypeAdapter.isImplicitSpecializationFor: an equivalent general type is already implied for the kind. */
+  def isImplicitSpecializationFor(r: Resolver, g: Z, kind: Z, general: Z): B = {
+    return ops.ISZOps(implicitGeneralTypesOnly(r, g, kind)).exists((x: Z) => areEquivalentImplicitGeneralTypes(r, x, general))
+  }
+
+  /** TypeAdapter.areEquivalentImplicitGeneralTypes: the same type, or two features with the same non-empty sequence
+    * of chaining features (feature chains created independently). */
+  def areEquivalentImplicitGeneralTypes(r: Resolver, first: Z, second: Z): B = {
+    if (first == second) {
+      return T
+    }
+    if (first >= 0 && second >= 0 && Derived.isA(r, first, Cls.Feature) && Derived.isA(r, second, Cls.Feature)) {
+      val a = Usages.chainingFeaturesOf(r, first)
+      return a.nonEmpty && a == Usages.chainingFeaturesOf(r, second)
+    }
+    return F
   }
 
   /** TypeAdapter.isImplicitSpecializationDeclaredFor */
@@ -853,13 +865,25 @@ object Implied {
   def featureIsSuboccurrence(r: Resolver, f: Z): B = {
     val o = Derived.owningType(r, f)
     return Derived.bool(r, f, Feat.Feature_isComposite) &&
-      (Derived.isA(r, o, Cls.Class) || (Derived.isA(r, o, Cls.Feature) && hasClassType(r, o)))
+      (Derived.isA(r, o, Cls.Class) || (Derived.isA(r, o, Cls.Feature) && hasClassTypeFor(r, f, o)))
   }
 
   def isPortion(r: Resolver, f: Z): B = {
     val o = Derived.owningType(r, f)
     return Derived.bool(r, f, Feat.Feature_isPortion) &&
-      (Derived.isA(r, o, Cls.Class) || (Derived.isA(r, o, Cls.Feature) && hasClassType(r, o)))
+      (Derived.isA(r, o, Cls.Class) || (Derived.isA(r, o, Cls.Feature) && hasClassTypeFor(r, f, o)))
+  }
+
+  /** FeatureAdapter.hasClassType(feature), on f's adapter: the feature's owned typings, but f's own implied typings
+    * (as the pilot's, which reads its receiver's implicit general types). */
+  def hasClassTypeFor(r: Resolver, f: Z, feature: Z): B = {
+    for (x <- ownedTypingTypes(r, feature) if Derived.isA(r, x, Cls.Class)) {
+      return T
+    }
+    for (x <- implicitGeneralTypesOfKind(r, f, Cls.FeatureTyping) if Derived.isA(r, x, Cls.Class)) {
+      return T
+    }
+    return F
   }
 
   /** FeatureAdapter.isBehaviorOwned (FeatureUtil.isPerformanceFeature): owned by a behavior or step. */

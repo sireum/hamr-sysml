@@ -58,19 +58,39 @@ object Redefinitions {
   }
 
   /** FeatureUtil.getAllRedefinedFeaturesOf (FeatureAdapter.getAllRedefinedFeatures): the feature and all those it
-    * redefines, directly or not. (The pilot caches it unless a redefined feature is unresolved.) */
+    * redefines, directly or not; cached (until the feature's caches are cleared) unless one is unresolved. As the
+    * pilot's, the cache entry is made first, the redefinitions are forced to be computed again, and a read while it
+    * is being computed sees the set as filled so far. */
   def allRedefinedFeaturesOf(r: Resolver, f: Z): HashSet[Z] = {
-    return addAllRedefinedFeaturesTo(r, f, HashSet.empty)
+    r.allRedefinedCache.get(f) match {
+      case Some(set) => return set
+      case _ =>
+    }
+    r.allRedefinedCache = r.allRedefinedCache + f ~> HashSet.empty[Z]
+    if (f >= 0) {
+      // forceComputeRedefinitions
+      val s = Implied.state(r, f)
+      Implied.setState(r, f, s(computeRedefinitions = s.addAllowed))
+    }
+    val set = addAllRedefinedFeaturesTo(r = r, f = f, set0 = HashSet.empty, root = f)
+    if (set.contains(Resolver.Proxy)) {
+      r.allRedefinedCache = r.allRedefinedCache -- ISZ(f)
+    } else {
+      r.allRedefinedCache = r.allRedefinedCache + f ~> set
+    }
+    return set
   }
 
-  /** FeatureAdapter.addAllRedefinedFeaturesTo */
-  def addAllRedefinedFeaturesTo(r: Resolver, f: Z, set0: HashSet[Z]): HashSet[Z] = {
+  /** FeatureAdapter.addAllRedefinedFeaturesTo, into the set being computed for root (kept in the cache as it
+    * grows). */
+  def addAllRedefinedFeaturesTo(r: Resolver, f: Z, set0: HashSet[Z], root: Z): HashSet[Z] = {
     var set = set0 + f
+    r.allRedefinedCache = r.allRedefinedCache + root ~> set
     if (f < 0) {
       return set // a proxy redefines nothing
     }
     for (redefined <- redefinedFeaturesWithComputed(r, f) if !set.contains(redefined)) {
-      set = addAllRedefinedFeaturesTo(r, redefined, set)
+      set = addAllRedefinedFeaturesTo(r = r, f = redefined, set0 = set, root = root)
     }
     return set
   }
