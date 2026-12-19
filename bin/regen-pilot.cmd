@@ -451,8 +451,11 @@ def adapterParentsOf(): ISZ[(Z, Z)] = {
       val name = classNames(c)
       var parent: Z = -1
       for (line <- ops.StringOps(pilotFile(st"$adapterDir${name}Adapter.java".render)).split((ch: C) => ch == '\n')) {
+        // abstract adapters too (ImportAdapter, InstantiationExpressionAdapter, LoopActionUsageAdapter,
+        // RelationshipAdapter)
+        val l0 = ops.StringOps(line).trim
+        val l: String = if (ops.StringOps(l0).startsWith("public abstract class ")) st"public class ${ops.StringOps(l0).substring(22, l0.size)}".render else l0
         val prefix = st"public class ${name}Adapter extends ".render
-        val l = ops.StringOps(line).trim
         if (ops.StringOps(l).startsWith(prefix)) {
           val sup = identifierAt(ops.StringOps(l).substring(prefix.size, l.size))
           if (sup != "AdapterImpl") { // ElementAdapter's

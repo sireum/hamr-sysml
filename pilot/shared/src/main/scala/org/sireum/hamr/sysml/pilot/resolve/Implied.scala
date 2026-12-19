@@ -33,7 +33,7 @@
 package org.sireum.hamr.sysml.pilot.resolve
 
 import org.sireum._
-import org.sireum.hamr.sysml.kerml.model.ClassTable
+import org.sireum.hamr.sysml.kerml.model.{ClassTable, Value}
 import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat, Metamodel}
 
 /** The state of a type's adapter that implicit general types keep: the general types by kind (a specialization
@@ -226,11 +226,16 @@ object Implied {
     }
   }
 
-  /** addDefaultGeneralType, by the adapter's override: InvocationExpression's, Expression's, Feature's, else
-    * Type's. TO DO (step 5c): the other adapters that override it. */
+  /** addDefaultGeneralType, by the adapter's override: ReferenceUsage's, Usage's, InvocationExpression's,
+    * Expression's, Feature's, else Type's. TO DO (step 5c): the other adapters that override it. */
   def addDefaultGeneralType(r: Resolver, g: Z): Unit = {
-    val a = Adapters.overriding(r, g, ISZ(Cls.InvocationExpression, Cls.Expression, Cls.Feature))
-    if (a == Cls.InvocationExpression) {
+    val a = Adapters.overriding(r, g, ISZ(Cls.InvocationExpression, Cls.Expression, Cls.ReferenceUsage, Cls.Usage,
+      Cls.Feature))
+    if (a == Cls.ReferenceUsage) {
+      referenceUsageAddDefaultGeneralType(r, g)
+    } else if (a == Cls.Usage) {
+      usageAddDefaultGeneralType(r, g)
+    } else if (a == Cls.InvocationExpression) {
       // InvocationExpressionAdapter: as an expression, then specialized by what it instantiates
       expressionAddDefaultGeneralType(r, g)
       val it = instantiatedType(r, g)
@@ -245,6 +250,58 @@ object Implied {
     } else {
       typeAddDefaultGeneralType(r, g)
     }
+  }
+
+  /** ReferenceUsageAdapter.addDefaultGeneralType: a transition's payload parameter subsets the chain of its trigger
+    * action and that action's payload parameter, and takes that parameter's declared name (and nothing else); the
+    * first two ends of a succession as usage, without a reference subsetting, reference its source and target
+    * features; then as a usage. (The pilot sets a declared name that is null; here a missing name is not set.) */
+  def referenceUsageAddDefaultGeneralType(r: Resolver, g: Z): Unit = {
+    val typ = Derived.owningType(r, g)
+    if (Derived.isA(r, typ, Cls.TransitionUsage)) {
+      if (g == Usages.payloadParameterOf(r, typ)) {
+        val accepterParameter = Usages.accepterPayloadParameterOf(r, typ)
+        if (accepterParameter >= 0) {
+          val chain = Usages.chainFeatures(r, ISZ(Derived.owningType(r, accepterParameter), accepterParameter))
+          addImplicitGeneralType(r = r, g = g, kind = Cls.Subsetting, general = chain)
+          Derived.str(r, accepterParameter, Feat.Element_declaredName) match {
+            case Some(n) => r.md.setValue(g, Feat.Element_declaredName, Value.Str(n))
+            case _ =>
+          }
+          return
+        }
+      }
+    } else if (Derived.isA(r, typ, Cls.SuccessionAsUsage)) {
+      val ends: ISZ[Z] = for (f <- Inheritance.ownedFeatures(r, typ) if Derived.bool(r, f, Feat.Feature_isEnd)) yield f
+      val j = ops.ISZOps(ends).indexOf(g)
+      val i: Z = if (j < ends.size) j else -1 // Java's indexOf
+      if (i < 2 && Naming.ownedReferenceSubsetting(r, g) < 0 &&
+        !isImplicitSpecializationDeclaredFor(r, g, Cls.ReferenceSubsetting)) {
+        if (i == 0) {
+          addImplicitGeneralType(r = r, g = g, kind = Cls.ReferenceSubsetting, general = Usages.sourceFeature(r, typ))
+        } else if (i == 1) {
+          addImplicitGeneralType(r = r, g = g, kind = Cls.ReferenceSubsetting, general = Usages.targetFeature(r, typ))
+        }
+      }
+    }
+    usageAddDefaultGeneralType(r, g)
+  }
+
+  /** UsageAdapter.addDefaultGeneralType: a variant is typed by its owning variation definition, or subsets its
+    * owning variation usage; then as a feature. */
+  def usageAddDefaultGeneralType(r: Resolver, g: Z): Unit = {
+    if (Usages.isVariant(r, g)) {
+      val definition = Usages.owningVariationDefinitionFor(r, g)
+      if (definition >= 0) {
+        addImplicitGeneralType(r = r, g = g, kind = Cls.FeatureTyping, general = definition)
+      } else {
+        val usage = Usages.owningVariationUsageFor(r, g)
+        if (usage >= 0) {
+          addImplicitGeneralType(r = r, g = g, kind = Cls.Subsetting, general = usage)
+        }
+      }
+    }
+    featureAddDefaultGeneralType(r, g)
   }
 
   /** ExpressionAdapter.addDefaultGeneralType: as a feature, then the performance kinds that apply. */

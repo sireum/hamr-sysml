@@ -11,9 +11,10 @@ import scala.jdk.CollectionConverters._
 
 /** Compares what each reference resolves to with what the pilot resolves it to, as PilotResolve (in the archive's
   * layout folder) lists it: each set of files loaded in the pilot's order (its O lines), its listed files resolved
-  * in order, and each reference of their elements compared (by element, feature and index). Runs only when
-  * KERML_PILOT_DUMPS names a folder with the <name>-resolved.txt listings. Until phase 2 is done it reports how many
-  * match, by kind of reference, and fails if fewer match than the floor given for the set. */
+  * in order, and each reference of their elements compared (by element, feature and index), as are each element's
+  * implied general types (its G lines). Runs only when KERML_PILOT_DUMPS names a folder with the <name>-resolved.txt
+  * listings. Until phase 2 is done it reports how many match, by kind of reference and by class, and fails if fewer
+  * match than the floors given for the set. */
 class ResolveCompareTest extends TestSuite {
 
   val t: ClassTable = Metamodel.table
@@ -31,7 +32,11 @@ class ResolveCompareTest extends TestSuite {
   /** One element's references in the pilot: (feature, index) to target. */
   type Refs = Predef.Map[(Predef.String, Int), Predef.String]
 
-  case class PSet(label: Predef.String, order: Vector[Predef.String], files: Vector[(Predef.String, Predef.Map[Int, Refs])])
+  /** One element's implied general types in the pilot: (specialization kind, target), in no order. */
+  type Gens = Vector[(Predef.String, Predef.String)]
+
+  case class PSet(label: Predef.String, order: Vector[Predef.String], files: Vector[(Predef.String, Predef.Map[Int, Refs])],
+                  gens: Predef.Map[Predef.String, Predef.Map[Int, Gens]])
 
   def readSets(path: Os.Path): Vector[PSet] = {
     var sets = Vector[PSet]()
@@ -40,9 +45,16 @@ class ResolveCompareTest extends TestSuite {
     var files = Vector[(Predef.String, Predef.Map[Int, Refs])]()
     var file: Predef.String = null
     var elems = Predef.Map[Int, Refs]()
+    var gens = Predef.Map[Predef.String, Predef.Map[Int, Gens]]()
+    var fileGens = Predef.Map[Int, Gens]()
     var elem = -1
-    def endFile(): Unit = { if (file != null) files :+= (file, elems); file = null; elems = Predef.Map(); elem = -1 }
-    def endSet(): Unit = { endFile(); if (label != null) sets :+= PSet(label, order, files); order = Vector(); files = Vector() }
+    def endFile(): Unit = {
+      if (file != null) { files :+= (file, elems); gens += file -> fileGens }
+      file = null; elems = Predef.Map(); fileGens = Predef.Map(); elem = -1
+    }
+    def endSet(): Unit = {
+      endFile(); if (label != null) sets :+= PSet(label = label, order = order, files = files, gens = gens); order = Vector(); files = Vector(); gens = Predef.Map()
+    }
     for (line <- scala.io.Source.fromFile(path.value.value, "UTF-8").getLines()) {
       val p = line.split("\t", -1)
       p(0) match {
@@ -53,6 +65,7 @@ class ResolveCompareTest extends TestSuite {
         case "E" => elem = if (file != null && p(1).forall(_.isDigit)) p(1).toInt else -1
         case "R" if elem >= 0 =>
           elems += elem -> (elems.getOrElse(elem, Predef.Map()) + ((p(1), p(2).toInt) -> p(3)))
+        case "G" if elem >= 0 => fileGens += elem -> (fileGens.getOrElse(elem, Vector()) :+ (p(1), p(2)))
         case _ =>
       }
     }
@@ -67,9 +80,9 @@ class ResolveCompareTest extends TestSuite {
     else if (label.startsWith("aadl:")) aadlDir / label.substring(5)
     else root / label
 
-  /** Compares, and fails if fewer than floor references match (the count reached so far, so that a change that
-    * makes fewer match fails; raise it as more do). */
-  def compare(listing: Os.Path, root: Os.Path, floor: Int): Unit = {
+  /** Compares, and fails if fewer than floor references, or fewer than genFloor elements' implied general types,
+    * match (the counts reached so far, so that a change that makes fewer match fails; raise them as more do). */
+  def compare(listing: Os.Path, root: Os.Path, floor: Int, genFloor: Int): Unit = {
     assert(listing.exists, s"$listing does not exist")
     val sets = readSets(listing)
     var total = 0
@@ -81,6 +94,13 @@ class ResolveCompareTest extends TestSuite {
     var allMismatches = Vector[Predef.String]()
     var missingFiles = 0
     var cycles = 0 // cyclic resolutions met (the pilot meets none)
+    // implied general types: elements compared and matching, entries (the pilot's) and matching, mismatches by class
+    var genElems = 0
+    var genElemsMatched = 0
+    var genEntries = 0
+    var genEntriesMatched = 0
+    var genByClass = Predef.Map[Predef.String, Int]()
+    var genExamples = Predef.Map[Predef.String, Vector[Predef.String]]()
     // the pilot's index provider is one per process: loaded in the first set, it stays for the next ones
     var indexLoaded: B = F
     val t0 = System.nanoTime()
@@ -129,6 +149,36 @@ class ResolveCompareTest extends TestSuite {
           println(s"      implied: ${Implied.state(r, g)}  ${Implied.implicitGeneralTypes(r, g).elements.map(label)}")
         }
       }
+      // each element's implied general types, as the pilot's adapters hold them after resolution (read without
+      // computing more); created targets are not told apart
+      def norm(x: Predef.String): Predef.String = if (x.startsWith("(created") || x.startsWith("N") || x.startsWith("H(")) "(created)" else x
+      for ((f, _) <- set.files if fileOf.contains(f)) {
+        val k = fileOf(f)
+        val pilotGens = set.gens.getOrElse(f, Predef.Map[Int, Gens]())
+        for (i <- 0 until (md.fileStart(k + 1) - md.fileStart(k)).toInt) {
+          val g = md.fileStart(k) + i
+          val theirs = pilotGens.getOrElse(i, Vector()).map { case (kd, x) => (kd, norm(x)) }.sorted
+          val ours: Vector[(Predef.String, Predef.String)] = r.implied.get(g) match {
+            case Some(st) => (for (j <- 0 until st.kinds.size.toInt; x <- st.generals(j).elements)
+              yield (t.classes(st.kinds(j)).name.value, norm(label(x)))).toVector.sorted
+            case _ => Vector()
+          }
+          if (theirs.nonEmpty || ours.nonEmpty) {
+            genElems += 1
+            genEntries += theirs.size
+            genEntriesMatched += theirs.diff(theirs.diff(ours)).size
+            if (theirs == ours) genElemsMatched += 1
+            else {
+              val c = t.classes(md.classOf(g)).name.value
+              genByClass += c -> (genByClass.getOrElse(c, 0) + 1)
+              val ex = genExamples.getOrElse(c, Vector())
+              val line = s"$f #$i: ours ${ours.mkString(" ")}; pilot ${theirs.mkString(" ")}"
+              if (ex.size < 2) genExamples += c -> (ex :+ line)
+              allMismatches :+= s"${listing.name}\tG $c\t$f #$i\tgenerals\tours ${ours.mkString(" ")}\tpilot ${theirs.mkString(" ")}"
+            }
+          }
+        }
+      }
       for ((f, elems) <- set.files if fileOf.contains(f); (i, refs) <- elems; ((feature, index), target) <- refs) {
         val k = fileOf(f)
         val g = md.fileStart(k) + i
@@ -167,11 +217,18 @@ class ResolveCompareTest extends TestSuite {
       println(f"   $k: $m of $n ($split)")
       for (e <- examples.getOrElse(k, Vector())) println(s"      $e")
     }
+    println(f"   implied general types: $genElemsMatched of $genElems elements match ($genEntriesMatched of $genEntries of the pilot's entries)")
+    for ((c, n) <- genByClass.toSeq.sortBy(-_._2).take(15)) {
+      println(s"      $c: $n elements differ")
+      for (e <- genExamples.getOrElse(c, Vector())) println(s"         $e")
+    }
     for (out <- scala.Option(System.getenv("KERML_RESOLVE_MISMATCHES")))
       java.nio.file.Files.write(java.nio.file.Paths.get(out), allMismatches.asJava.asInstanceOf[java.util.List[Predef.String]],
         java.nio.charset.StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND)
     if (matched > floor) println(s"   ($matched match, more than the floor $floor: raise it)")
     assert(matched >= floor, s"${listing.name}: $matched match, fewer than $floor")
+    if (genElemsMatched > genFloor) println(s"   ($genElemsMatched elements' implied general types match, more than the floor $genFloor: raise it)")
+    assert(genElemsMatched >= genFloor, s"${listing.name}: $genElemsMatched elements' implied general types match, fewer than $genFloor")
   }
 
   def dumps: scala.Option[Os.Path] = {
@@ -181,24 +238,27 @@ class ResolveCompareTest extends TestSuite {
   }
 
   "the standard library's references resolve as in the pilot" in {
-    for (d <- dumps) compare(d / "library-resolved.txt", pilotDir / "sysml.library", 31907)
+    for (d <- dumps) compare(listing = d / "library-resolved.txt", root = pilotDir / "sysml.library", floor = 31908, genFloor = 32836)
   }
 
   "the KerML examples' references resolve as in the pilot" in {
-    for (d <- dumps) compare(d / "kerml-resolved.txt", pilotDir / "kerml", 3230)
+    for (d <- dumps) compare(listing = d / "kerml-resolved.txt", root = pilotDir / "kerml", floor = 3230, genFloor = 2160)
   }
 
   "the SysML examples' references resolve as in the pilot" in {
-    for (d <- dumps) compare(d / "sysml-resolved.txt", pilotDir / "sysml", 16796)
+    for (d <- dumps) compare(listing = d / "sysml-resolved.txt", root = pilotDir / "sysml", floor = 16822, genFloor = 17190)
   }
 
   "HAMR's code generator models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "codegen-resolved.txt").exists)
-      compare(d / "codegen-resolved.txt", hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models", 13167)
+      compare(listing = d / "codegen-resolved.txt",
+        root = hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models", floor = 13167, genFloor = 3349)
   }
 
   "HAMR's front end models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "frontend-resolved.txt").exists)
-      compare(d / "frontend-resolved.txt", hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", 24292)
+      compare(listing = d / "frontend-resolved.txt",
+        root = hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", floor = 24318,
+        genFloor = 20119)
   }
 }

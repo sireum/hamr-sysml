@@ -141,8 +141,8 @@ object Naming {
       val a = effectiveReferencedFeatureOf(r, f, Cls.ActionUsage)
       return if (a != f) a else usageNamingFeature(r, f)
     } else if (c == Cls.ReferenceUsage) {
-      // TO DO (phase 2 step 5): a transition's payload parameter (TransitionUsage.inputParameter(2)) is named by
-      // its trigger's payload parameter
+      // a transition's payload parameter takes its trigger's payload parameter's declared name when its implicit
+      // general types are computed (ReferenceUsageAdapter.addDefaultGeneralType)
       return usageNamingFeature(r, f)
     } else if (c == Cls.Usage) {
       return usageNamingFeature(r, f)
@@ -176,11 +176,16 @@ object Naming {
     return -1
   }
 
-  /** FeatureAdapter.getReferencedFeature: the owned reference subsetting's referenced feature. TO DO (phase 2 step
-    * 5): else the implied one (computed implicit general types of kind ReferenceSubsetting). */
+  /** FeatureAdapter.getReferencedFeature: the owned reference subsetting's referenced feature, else the first
+    * implied one (after the implicit general types are computed). */
   def referencedFeatureOf(r: Resolver, f: Z): Z = {
     val rs = ownedReferenceSubsetting(r, f)
-    return if (rs >= 0) r.refValue(rs, Feat.ReferenceSubsetting_referencedFeature) else -1
+    if (rs >= 0) {
+      return r.refValue(rs, Feat.ReferenceSubsetting_referencedFeature)
+    }
+    Implied.computeImplicitGeneralTypes(r, f)
+    val implied = Implied.implicitGeneralTypesOnly(r, f, Cls.ReferenceSubsetting)
+    return if (implied.isEmpty) -1 else implied(0)
   }
 
   /** FeatureUtil.getEffectiveReferencedFeatureOf: the basic feature of the owned reference subsetting's referenced

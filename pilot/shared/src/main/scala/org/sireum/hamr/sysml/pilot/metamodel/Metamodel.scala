@@ -650,10 +650,10 @@ object Metamodel {
     (143, 103),
     (145, 130),
     (146, 136),
-    (3, -1),
-    (61, -1),
-    (124, -1),
-    (27, -1)
+    (3, 0),
+    (61, 56),
+    (124, 94),
+    (27, 3)
   )
 
   /** ImplicitGeneralizationMap: (class, kind, qualified name of the library type), looked up along the class's
