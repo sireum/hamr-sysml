@@ -976,6 +976,30 @@ build); aggregate counts are reported besides.
    contents, per feature its featuring types and computed redefinitions. Derived properties that compute are
    compared separately, read in a fixed order after the snapshot. A third comparison in `PilotCompareTest` reads
    it; an Xpect runner checks `scope` and `linkedName`.
+   *Done (2026-12-19), as `PilotResolve.java` in the archive's `layout/` folder (a tool of its own rather than
+   a PilotDump mode).* Each set is resolved by a new `SysMLInteractive`, which loads the library as the pilot's
+   tools do (with `.index.json`): the library alone, and each model directory as hamr-codegen's pilot check
+   finds them, loaded with the AADL libraries (hamr-sysml-frontend's copy of `sysml-aadl-libraries`, the commit
+   the check uses). The validator's `resolveProxies` is called directly. Attribute values are read from the
+   implementation's fields (with `eIsSet`, which for a stored attribute only compares the field), references
+   without resolving, adapter slots from their fields; everything is captured before anything is printed, and
+   taking the snapshot in the opposite order gives the same listing, as do repeated runs. Detached graphs (in
+   `VirtualContainer`) are identified by the adapter slot they were found in and a path inside. Every target is
+   identified. The baseline numbering equals the post-processing listing's on every library element.
+
+   | Set | Sets | Elements now | References | Unresolved | Implied general types | Detached graphs |
+   |---|---|---|---|---|---|---|
+   | Library | 1 | 227,409 (with detached) | 80,937 | 0 | 94,081 | 14,720 |
+   | KerML examples | 12 | 13,777 | 5,457 | 0 | 5,226 | 702 |
+   | SysML examples | 83 | 145,021 | 61,553 | 221 | 58,459 | 12,670 |
+   | Code generator models | 57 | 59,363 | 37,703 | 0 | 19,251 | 6,365 |
+   | Front end models | 118 | 174,932 | 78,245 | 221 | 68,441 | 15,147 |
+
+   The 221 unresolved references are in the pilot's own examples (the front end's models include a copy of
+   them). Resolving the library added two contained elements (a transition's link feature, in `Actions.sysml`).
+   An early version of the tool listed 875 more implied general types on the library than the final one; the
+   cause was not found, and the final version gives the same listing on every run. The comparison test and the
+   Xpect runner are written with the first resolver code (step 3), when there is something to compare.
 2. **Model access and the resolver's foundation:** ids across files, the overlay and every accessor through it,
    link states and both kinds of cycle detection, caches with their invalidation, the three library mechanisms
    (with the index; turning pruning off needs evidence that nothing else changes), and the property registry.
