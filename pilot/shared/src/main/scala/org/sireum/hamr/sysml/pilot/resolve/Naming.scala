@@ -58,7 +58,7 @@ object Naming {
     // its effectiveName delegate is left.)
     val c = implementingClass(r, g, ISZ(Cls.Feature, Cls.ConjugatedPortDefinition))
     if (c == Cls.Feature) {
-      return computeEffectiveName(r, g, HashSet.empty, T)
+      return computeEffectiveName(r = r, f = g, visited0 = HashSet.empty, isName = T)
     } else if (c == Cls.ConjugatedPortDefinition) {
       val original = originalPortDefinition(r, g)
       if (original >= 0) {
@@ -76,7 +76,7 @@ object Naming {
   /** Element.effectiveShortName() */
   def effectiveShortName(r: Resolver, g: Z): Option[String] = {
     if (implementingClass(r, g, ISZ(Cls.Feature)) == Cls.Feature) {
-      return computeEffectiveName(r, g, HashSet.empty, F)
+      return computeEffectiveName(r = r, f = g, visited0 = HashSet.empty, isName = F)
     }
     return Derived.str(r, g, Feat.Element_declaredShortName)
   }
@@ -100,7 +100,7 @@ object Naming {
     var result: Option[String] = None()
     val namingFeature = namingFeatureOf(r, f)
     if (namingFeature != -1 && !visited.contains(namingFeature)) {
-      result = computeEffectiveName(r, namingFeature, visited, isName)
+      result = computeEffectiveName(r = r, f = namingFeature, visited0 = visited, isName = isName)
       result match {
         case Some(n) =>
           if (isName) {

@@ -75,7 +75,8 @@ object Resolver {
       inheritedCache = HashMap.empty, redefinedByTypeCache = HashMap.empty, featureMembershipCache = HashMap.empty,
       cycles = 0, transformed = HashSet.empty, linkDepth = 0, resolving = HashSet.empty, typesCache = HashMap.empty,
       allRedefinedCache = HashMap.empty, featuring = HashMap.empty, mayTimeVaryCache = HashMap.empty,
-      bindings = HashMap.empty, computingTransitionLinks = HashSet.empty)
+      bindings = HashMap.empty, computingTransitionLinks = HashSet.empty, metaclassFeatures = HashMap.empty,
+      baseTypesBlocked = HashSet.empty, evalErrors = ISZ())
   }
 }
 
@@ -87,7 +88,9 @@ object Resolver {
   * resolved (LazyLinkingResource's cyclic linking detection), with the cyclic resolutions met; the adapters'
   * caches and implied general types (and features' types and all redefined features), the features' implicit
   * featuring types, the types' implicit binding connectors (bindings: member ones, then feature ones), the
-  * transitions computing their link connectors, and the elements transformed. */
+  * transitions computing their link connectors, the elements' metaclass features (ElementAdapter.metaclassFeature),
+  * the types computing their base types (TypeAdapter.isGetBaseTypes, inverted), what the evaluator could not do
+  * (evalErrors: a property read by name that is not ported), and the elements transformed. */
 @record class Resolver(val md: Model,
                        val index: Option[LibraryIndex],
                        val refOwner: ISZ[Z],
@@ -114,7 +117,10 @@ object Resolver {
                        var featuring: HashMap[Z, ISZ[Z]],
                        var mayTimeVaryCache: HashMap[Z, B],
                        var bindings: HashMap[Z, (ISZ[Z], ISZ[Z])],
-                       var computingTransitionLinks: HashSet[Z]) {
+                       var computingTransitionLinks: HashSet[Z],
+                       var metaclassFeatures: HashMap[Z, Z],
+                       var baseTypesBlocked: HashSet[Z],
+                       var evalErrors: ISZ[String]) {
 
   @pure def t: ClassTable = {
     return Metamodel.table

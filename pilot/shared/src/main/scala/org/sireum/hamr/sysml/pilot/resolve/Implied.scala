@@ -116,7 +116,8 @@ object Implied {
 
   val t: ClassTable = Metamodel.table
 
-  val initial: ImpliedState = ImpliedState(ISZ(), ISZ(), F, T, T)
+  val initial: ImpliedState = ImpliedState(kinds = ISZ(), generals = ISZ(), computed = F, addAllowed = T,
+    computeRedefinitions = T)
 
   @pure def state(r: Resolver, g: Z): ImpliedState = {
     return r.implied.get(g).getOrElse(initial)
@@ -146,7 +147,8 @@ object Implied {
   /** TypeAdapter.addImplicitGeneralType */
   def addImplicitGeneralType(r: Resolver, g: Z, kind: Z, general: Z): Unit = {
     val s = state(r, g)
-    if (s.addAllowed && general >= 0 && general != g && !isImplicitSpecializationFor(r, g, kind, general)) {
+    if (s.addAllowed && general >= 0 && general != g && !isImplicitSpecializationFor(r = r, g = g, kind = kind,
+      general = general)) {
       val k = ops.ISZOps(s.kinds).indexOf(kind)
       if (k < s.kinds.size) {
         setState(r, g, s(generals = s.generals(k ~> (s.generals(k) :+ general))))
@@ -674,22 +676,23 @@ object Implied {
   def typeAddDefaultGeneralType(r: Resolver, g: Z): Unit = {
     val kind = specializationEClass(r, g)
     for (b <- baseTypes(r, g)) {
-      addImplicitGeneralType(r, g, kind, b)
+      addImplicitGeneralType(r = r, g = g, kind = kind, general = b)
     }
-    addDefaultGeneralTypeNamed(r, g, kind, defaultSupertype(r, g))
+    addDefaultGeneralTypeNamed(r = r, g = g, kind = kind, name = defaultSupertype(r, g))
   }
 
   /** TypeAdapter.addDefaultGeneralType(eClass, names): the library type with the name, if any. */
   def addDefaultGeneralTypeNamed(r: Resolver, g: Z, kind: Z, name: Option[String]): Unit = {
     name match {
-      case Some(n) => addImplicitGeneralType(r, g, kind, libraryType(r, ISZ(n)))
+      case Some(n) => addImplicitGeneralType(r = r, g = g, kind = kind, general = libraryType(r, ISZ(n)))
       case _ =>
     }
   }
 
   /** TypeAdapter.addDefaultGeneralType(kind): the default supertype of a kind ("participant", ...). */
   def addDefaultGeneralTypeOfKind(r: Resolver, g: Z, kind: String): Unit = {
-    addDefaultGeneralTypeNamed(r, g, specializationEClass(r, g), Adapters.defaultSupertypeFor(r.md.classOf(g), kind))
+    addDefaultGeneralTypeNamed(r = r, g = g, kind = specializationEClass(r, g),
+      name = Adapters.defaultSupertypeFor(r.md.classOf(g), kind))
   }
 
   /** getSpecializationEClass: Subsetting for a feature, Subclassification for a classifier, else Specialization. */
@@ -698,10 +701,9 @@ object Implied {
     return if (a == Cls.Feature) Cls.Subsetting else if (a == Cls.Classifier) Cls.Subclassification else Cls.Specialization
   }
 
-  /** getBaseTypes: from the type's semantic metadata, which needs evaluating its base type expressions. TO DO
-    * (phase 2 step 6): none for now. */
+  /** getBaseTypes: from the type's semantic metadata (Evaluation.baseTypes). */
   def baseTypes(r: Resolver, g: Z): ISZ[Z] = {
-    return ISZ()
+    return Evaluation.baseTypes(r, g)
   }
 
   /** The adapter classes that override getDefaultSupertype. */

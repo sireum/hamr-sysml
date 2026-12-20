@@ -79,7 +79,7 @@ object Scopes {
     val isSysML = k >= 0 && r.md.isSysML(k)
     val qn: QName = if (isSysML) Names.toQualifiedNameSysML(spelling) else Names.toQualifiedName(spelling)
     getScope(r, context, feature) match {
-      case Some(chain) => return getSingleElement(r, chain, 0, qn)
+      case Some(chain) => return getSingleElement(r = r, chain = chain, i = 0, name = qn)
       case _ => return -1
     }
   }
@@ -98,7 +98,7 @@ object Scopes {
         if (Derived.isA(r, ns, Cls.TransitionUsage)) {
           val first = ops.ISZOps(Derived.ownedMemberships(r, ns)).filter((m: Z) => !Derived.isA(r, m, Cls.FeatureMembership))
           if (first.nonEmpty && first(0) == relationship) {
-            return scopeOwningNamespace(r, ns, context, reference)
+            return scopeOwningNamespace(r = r, element = ns, context = context, reference = reference)
           }
         }
       } else if (Derived.isA(r, relationship, Cls.ReferenceSubsetting)) {
@@ -109,7 +109,7 @@ object Scopes {
           ops.ISZOps(ownedEndFeatures(r, owningType)).indexOf(owningFeature) == 1) {
           val outer = Derived.owningNamespace(r, owningType)
           if (Derived.isA(r, outer, Cls.TransitionUsage) && succession(r, outer) == owningType) {
-            return scopeOwningNamespace(r, outer, context, reference)
+            return scopeOwningNamespace(r = r, element = outer, context = context, reference = reference)
           }
         }
       }
@@ -156,30 +156,35 @@ object Scopes {
   /** KerMLScopeProvider.getScope: where the search for a reference starts, by the kind of its context. */
   def kermlScope(r: Resolver, context: Z, reference: Z): Option[ScopeChain] = {
     if (Derived.isA(r, context, Cls.Conjugation)) {
-      return scopeOwningNamespace(r, r.md.containerOf(context), context, reference)
+      return scopeOwningNamespace(r = r, element = r.md.containerOf(context), context = context, reference = reference)
     } else if (Derived.isA(r, context, Cls.ReferenceSubsetting)) {
       // referencingFeature: the feature that owns the reference subsetting
       val referencingFeature = Derived.owningRelatedElement(r, context)
       val owningType = Derived.owningType(r, referencingFeature)
       if (referencingFeature >= 0 && Derived.bool(r, referencingFeature, Feat.Feature_isEnd) && Derived.isA(r, owningType, Cls.Connector)) {
-        return scopeOwningNamespace(r, owningType, context, reference)
+        return scopeOwningNamespace(r = r, element = owningType, context = context, reference = reference)
       } else {
-        return scopeOwningNamespace(r, r.md.containerOf(context), context, reference)
+        return scopeOwningNamespace(r = r, element = r.md.containerOf(context), context = context,
+          reference = reference)
       }
     } else if (Derived.isA(r, context, Cls.FeatureTyping)) {
-      return scopeNonExpressionNamespace(r, r.md.containerOf(context), context, reference)
+      return scopeNonExpressionNamespace(r = r, element = r.md.containerOf(context), context = context,
+        reference = reference)
     } else if (Derived.isA(r, context, Cls.Specialization)) {
-      return scopeOwningNamespace(r, r.md.containerOf(context), context, reference)
+      return scopeOwningNamespace(r = r, element = r.md.containerOf(context), context = context, reference = reference)
     } else if (Derived.isA(r, context, Cls.FeatureChaining)) {
       return scopeFeatureChaining(r, context, reference)
     } else if (Derived.isA(r, context, Cls.Membership)) {
-      return scopeRelativeNamespace(r, context, Derived.membershipOwningNamespace(r, context), context, reference)
+      return scopeRelativeNamespace(r = r, element = context, ns = Derived.membershipOwningNamespace(r, context),
+        context = context, reference = reference)
     } else if (Derived.isA(r, context, Cls.Import)) {
-      return scopeNamespace(r, context, Derived.membershipOwningNamespace(r, context), context, reference, T)
+      return scopeNamespace(r = r, element = context, ns = Derived.membershipOwningNamespace(r, context),
+        context = context, reference = reference, isInsideScope = T)
     } else if (Derived.isA(r, context, Cls.Namespace)) {
-      return Some(scopeFor(r, context, reference, -1, T, T, F, -1))
+      return Some(scopeFor(r = r, pack = context, reference = reference, element = -1, isInsideScope = T,
+        isFirstScope = T, isRedefinition = F, skip = -1))
     } else {
-      return scopeOwningNamespace(r, context, context, reference)
+      return scopeOwningNamespace(r = r, element = context, context = context, reference = reference)
     }
   }
 
@@ -201,19 +206,22 @@ object Scopes {
           featureChained = owningNamespace
         }
       }
-      return scopeRelativeNamespace(r, featureChained, owningNamespace, owningRelationship, reference)
+      return scopeRelativeNamespace(r = r, element = featureChained, ns = owningNamespace,
+        context = owningRelationship, reference = reference)
     } else {
       val previous = r.refValue(chainings(i - 1), Feat.FeatureChaining_chainingFeature)
-      return scopeNamespace(r, ch, previous, ch, reference, F)
+      return scopeNamespace(r = r, element = ch, ns = previous, context = ch, reference = reference, isInsideScope = F)
     }
   }
 
   def scopeOwningNamespace(r: Resolver, element: Z, context: Z, reference: Z): Option[ScopeChain] = {
-    return scopeNamespace(r, element, Derived.parentNamespaceOf(r, element), context, reference, T)
+    return scopeNamespace(r = r, element = element, ns = Derived.parentNamespaceOf(r, element), context = context,
+      reference = reference, isInsideScope = T)
   }
 
   def scopeNonExpressionNamespace(r: Resolver, element: Z, context: Z, reference: Z): Option[ScopeChain] = {
-    return scopeNamespace(r, element, Derived.nonExpressionNamespaceFor(r, element), context, reference, T)
+    return scopeNamespace(r = r, element = element, ns = Derived.nonExpressionNamespaceFor(r, element),
+      context = context, reference = reference, isInsideScope = T)
   }
 
   /** KerMLScopeProvider.scope_Namespace. With no namespace, the pilot falls back to Xtext's default scope, which
@@ -224,7 +232,8 @@ object Scopes {
     }
     val isRedefinition = Derived.isA(r, context, Cls.Redefinition) &&
       (reference == Feat.Redefinition_redefinedFeature || reference == Feat.FeatureChaining_chainingFeature)
-    return Some(scopeFor(r, ns, reference, element, isInsideScope, T, isRedefinition, context))
+    return Some(scopeFor(r = r, pack = ns, reference = reference, element = element, isInsideScope = isInsideScope,
+      isFirstScope = T, isRedefinition = isRedefinition, skip = context))
   }
 
   /** KerMLScopeProvider.scope_relativeNamespace: in the namespace NamespaceUtil.getRelativeNamespaceFor gives (the
@@ -233,9 +242,10 @@ object Scopes {
   def scopeRelativeNamespace(r: Resolver, element: Z, ns: Z, context: Z, reference: Z): Option[ScopeChain] = {
     val rel = Expressions.relativeNamespaceFor(r, ns)
     if (rel < 0) {
-      return scopeNonExpressionNamespace(r, element, context, reference)
+      return scopeNonExpressionNamespace(r = r, element = element, context = context, reference = reference)
     } else {
-      return scopeNamespace(r, element, rel, context, reference, F)
+      return scopeNamespace(r = r, element = element, ns = rel, context = context, reference = reference,
+        isInsideScope = F)
     }
   }
 
@@ -252,7 +262,8 @@ object Scopes {
     if (parent < 0) {
       return ScopeChain(ISZ(frame), T, r.md.fileOf(pack))
     }
-    val outer = scopeFor(r, parent, reference, element, T, F, F, skip)
+    val outer = scopeFor(r = r, pack = parent, reference = reference, element = element, isInsideScope = T,
+      isFirstScope = F, isRedefinition = F, skip = skip)
     return ScopeChain(frame +: outer.frames, outer.global, outer.file)
   }
 
@@ -261,18 +272,19 @@ object Scopes {
   /** getSingleElement of the chain's frame i (then its parents). */
   def getSingleElement(r: Resolver, chain: ScopeChain, i: Z, name: QName): Z = {
     if (i == chain.frames.size) {
-      return if (chain.global) globalSingleElement(r, chain.file, referenceTypeOf(chain), name) else -1
+      return if (chain.global) globalSingleElement(r = r, k = chain.file, referenceType = referenceTypeOf(chain),
+        name = name) else -1
     }
     if (Names.isGlobalScopeQualification(name)) {
-      return getSingleElement(r, chain, i + 1, name)
+      return getSingleElement(r = r, chain = chain, i = i + 1, name = name)
     }
     val st = Search(targetqn = None(), findFirst = F, elements = HashSMap.empty, visitedqns = HashSet.empty,
       isShadowing = F, importingPackages = HashSet.empty)
-    val result = resolveInScope(r, st, chain.frames(i), Some(name), T)
+    val result = resolveInScope(r = r, st = st, fr = chain.frames(i), targetqn = Some(name), findFirst = T)
     if (result.nonEmpty) {
       return result(0)
     } else if (!st.isShadowing) {
-      return getSingleElement(r, chain, i + 1, name)
+      return getSingleElement(r = r, chain = chain, i = i + 1, name = name)
     } else {
       return -1
     }
@@ -358,8 +370,11 @@ object Scopes {
     return T
   }
 
-  /** KerMLScope.isIncludeAsMember. TO DO (phase 2 step 6): the filter conditions of the importing packages. */
+  /** KerMLScope.isIncludeAsMember: every importing package's filter conditions hold for the element. */
   def isIncludeAsMember(r: Resolver, st: Search, el: Z): B = {
+    for (p <- st.importingPackages.elements if !Evaluation.includeAsMember(r, p, el)) {
+      return F
+    }
     return T
   }
 
@@ -449,7 +464,8 @@ object Scopes {
       case _ => T
     }
     if (isTarget) {
-      if (addName(r, st, fr, elementqn, mem, memberElement) && st.findFirst && st.targetqn.nonEmpty) {
+      if (addName(r = r, st = st, fr = fr, qn = elementqn, mem = mem,
+        elm = memberElement) && st.findFirst && st.targetqn.nonEmpty) {
         return T
       }
     }
@@ -463,7 +479,7 @@ object Scopes {
     if (!isIncludeAsMember(r, st, memberElement)) {
       return F
     }
-    if (addQualifiedName(r, st, fr, elementqn, mem, memberElement)) {
+    if (addQualifiedName(r = r, st = st, fr = fr, elementqn = elementqn, mem = mem, memberElement = memberElement)) {
       return T
     }
     val isTarget: B = st.targetqn match {
@@ -555,7 +571,8 @@ object Scopes {
           }
           // e is left out while its imported namespace is resolved
           r.visited = r.visited + e
-          val found = resolveImport(r, st, fr, e, qn, visited, includeImplicitGen)
+          val found = resolveImport(r = r, st = st, fr = fr, imp = e, qn = qn, visited = visited,
+            includeImplicitGen = includeImplicitGen)
           r.visited = r.visited - e
           st.importingPackages = st.importingPackages - ns
           if (found) {
@@ -622,7 +639,7 @@ object Scopes {
         redefined = redefined, checkIfAdded = checkIfAdded, isInsideScope = F, isInheriting = isInheriting,
         includeImplicitGen = !isRecursive && includeImplicitGen, includeAll = includeAll)
       if (!found && isRecursive) {
-        found = resolveRecursive(r, st, fr, ns, qn, visited, includeAll)
+        found = resolveRecursive(r = r, st = st, fr = fr, ns = ns, qn = qn, visited = visited, includeAll = includeAll)
       }
       visited.remove(ns)
     }
@@ -655,7 +672,8 @@ object Scopes {
     if (qualifiedName.segmentCount > 0) {
       if (Names.isGlobalScopeQualification(name)) {
         val root = r.md.fileStart(k)
-        result = getSingleElement(r, ScopeChain(ISZ(rootFrame(root, referenceType)), F, -1), 0, qualifiedName)
+        result = getSingleElement(r = r, chain = ScopeChain(ISZ(rootFrame(root, referenceType)), F, -1), i = 0,
+          name = qualifiedName)
       }
       if (result < 0) {
         val root = exportedSingleElement(r, k, qualifiedName.firstSegment)
@@ -667,7 +685,8 @@ object Scopes {
               result = root
             }
           } else if (Derived.isA(r, root, Cls.Namespace)) {
-            result = getSingleElement(r, ScopeChain(ISZ(rootFrame(root, referenceType)), F, -1), 0, qualifiedName.skipFirst(1))
+            result = getSingleElement(r = r, chain = ScopeChain(ISZ(rootFrame(root, referenceType)), F, -1), i = 0,
+              name = qualifiedName.skipFirst(1))
           }
         }
       }

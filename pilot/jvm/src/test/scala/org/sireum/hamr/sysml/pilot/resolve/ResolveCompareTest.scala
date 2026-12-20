@@ -135,6 +135,7 @@ class ResolveCompareTest extends TestSuite {
     var allMismatches = Vector[Predef.String]()
     var missingFiles = 0
     var cycles = 0 // cyclic resolutions met (the pilot meets none)
+    var evalErrors = Vector[Predef.String]() // what the evaluator could not do (Resolver.evalErrors)
     // implied general types: elements compared and matching, entries (the pilot's) and matching, mismatches by class
     var genElems = 0
     var genElemsMatched = 0
@@ -179,6 +180,7 @@ class ResolveCompareTest extends TestSuite {
       for ((f, _) <- set.files if fileOf.contains(f)) r.resolveFile(fileOf(f))
       indexLoaded = r.indexLoaded
       cycles += r.cycles.toInt
+      evalErrors ++= r.evalErrors.elements.map(_.value)
       val md = r.md
       def label(g: Z): Predef.String = {
         if (g < 0) "UNRESOLVED"
@@ -438,6 +440,7 @@ class ResolveCompareTest extends TestSuite {
       println(f"   $k: $m of $n ($split)")
       for (e <- examples.getOrElse(k, Vector())) println(s"      $e")
     }
+    if (evalErrors.nonEmpty) println(s"   evaluation errors: ${evalErrors.size} (${evalErrors.distinct.take(5).mkString("; ")})")
     println(f"   implied general types: $genElemsMatched of $genElems elements match ($genEntriesMatched of $genEntries of the pilot's entries); created elements: $createdElemsMatched of $createdElems match ($lazyChains feature chains computed on one side only, not compared)")
     for ((c, n) <- genByClass.toSeq.sortBy(-_._2).take(15)) {
       println(s"      $c: $n elements differ")
@@ -480,14 +483,14 @@ class ResolveCompareTest extends TestSuite {
 
   "the KerML examples' references resolve as in the pilot" in {
     for (d <- dumps) compare(listing = d / "kerml-resolved.txt", root = pilotDir / "kerml",
-      floor = 3233, genFloor = 2725, createdGenFloor = 1815, featuringFloor = 3748, bindingFloor = 466,
+      floor = 3234, genFloor = 2726, createdGenFloor = 1815, featuringFloor = 3748, bindingFloor = 466,
       createdRefFloor = 2071)
   }
 
   "the SysML examples' references resolve as in the pilot" in {
     for (d <- dumps) compare(listing = d / "sysml-resolved.txt", root = pilotDir / "sysml",
-      floor = 16847, genFloor = 25317, createdGenFloor = 24801, featuringFloor = 40352, bindingFloor = 6426,
-      createdRefFloor = 33787)
+      floor = 16866, genFloor = 25427, createdGenFloor = 24810, featuringFloor = 40500, bindingFloor = 6426,
+      createdRefFloor = 33891)
   }
 
   "HAMR's code generator models' references resolve as in the pilot" in {
@@ -505,11 +508,19 @@ class ResolveCompareTest extends TestSuite {
         createdGenFloor = 149, featuringFloor = 260, bindingFloor = 37, createdRefFloor = 216)
   }
 
+  "the evaluation models' references resolve as in the pilot" in {
+    // package filters and semantic metadata (pilot/jvm/src/test/resources/evaluation)
+    for (d <- dumps if (d / "evaluation-resolved.txt").exists)
+      compare(listing = d / "evaluation-resolved.txt",
+        root = hamrDir / "sysml" / "pilot" / "jvm" / "src" / "test" / "resources" / "evaluation", floor = 110,
+        genFloor = 207, createdGenFloor = 259, featuringFloor = 366, bindingFloor = 68, createdRefFloor = 278)
+  }
+
   "HAMR's front end models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "frontend-resolved.txt").exists)
       compare(listing = d / "frontend-resolved.txt",
-        root = hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", floor = 24346,
-        genFloor = 30891, createdGenFloor = 27618, featuringFloor = 47476, bindingFloor = 7131,
-        createdRefFloor = 39724)
+        root = hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", floor = 24366,
+        genFloor = 31002, createdGenFloor = 27627, featuringFloor = 47624, bindingFloor = 7131,
+        createdRefFloor = 39828)
   }
 }

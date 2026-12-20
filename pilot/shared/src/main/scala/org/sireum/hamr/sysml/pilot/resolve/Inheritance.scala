@@ -75,7 +75,7 @@ object Inheritance {
     val imports: ISZ[Z] = for (i <- Derived.ownedImports(r, ns) if visibility < 0 || Derived.visibility(r, i) == visibility) yield i
     excluded.add(ns)
     for (i <- imports) {
-      mems = importMemberships(r, i, mems, excluded)
+      mems = importMemberships(r = r, imp = i, acc = mems, excluded = excluded)
     }
     excluded.remove(ns)
     return mems
@@ -88,7 +88,8 @@ object Inheritance {
     if (Derived.isA(r, imp, Cls.NamespaceImport)) {
       val ns = r.refValue(imp, Feat.NamespaceImport_importedNamespace)
       if (ns >= 0 && !excluded.contains(ns)) {
-        return addAllUnique(acc, visibleMemberships(r, ns, excluded, isRecursive, isImportAll))
+        return addAllUnique(acc, visibleMemberships(r = r, ns = ns, excluded = excluded, isRecursive = isRecursive,
+          includeAll = isImportAll))
       }
       return acc
     }
@@ -100,7 +101,8 @@ object Inheritance {
     if (isRecursive) {
       val e = Derived.memberElement(r, m)
       if (Derived.isA(r, e, Cls.Namespace) && !excluded.contains(e)) {
-        out = addAllUnique(out, visibleMemberships(r, e, excluded, T, isImportAll))
+        out = addAllUnique(out, visibleMemberships(r = r, ns = e, excluded = excluded, isRecursive = T,
+          includeAll = isImportAll))
       }
     }
     return out
@@ -110,13 +112,15 @@ object Inheritance {
     * recursively those of the visible owned namespaces), with TypeAdapter's the inherited ones (public unless
     * includeAll; a cached list is filtered in the cache, as the pilot's removeIf on it). */
   def visibleMemberships(r: Resolver, ns: Z, excluded: ZSet, isRecursive: B, includeAll: B): ISZ[Z] = {
-    var vm = membershipsOfVisibility(r, ns, if (includeAll) -1 else VisibilityKind.PUBLIC, ZSet(excluded.s))
+    var vm = membershipsOfVisibility(r = r, ns = ns, visibility = if (includeAll) -1 else VisibilityKind.PUBLIC,
+      excluded = ZSet(excluded.s))
     if (isRecursive) {
       excluded.add(ns)
       for (member <- ownedMembers(r, ns)) {
         if (Derived.isA(r, member, Cls.Namespace) &&
           (includeAll || Derived.visibility(r, Derived.owningMembership(r, member)) == VisibilityKind.PUBLIC)) {
-          vm = addAllUnique(vm, visibleMemberships(r, member, excluded, T, includeAll))
+          vm = addAllUnique(vm, visibleMemberships(r = r, ns = member, excluded = excluded, isRecursive = T,
+            includeAll = includeAll))
         }
       }
       excluded.remove(ns)
@@ -139,15 +143,18 @@ object Inheritance {
     return vm
   }
 
-  /** NamespaceAdapter.getImportedMembership, with PackageAdapter's filter. TO DO (phase 2 step 6): a package's
-    * filter conditions (includeAsMember). */
+  /** NamespaceAdapter.getImportedMembership, with PackageAdapter's filter: of a package, only the memberships whose
+    * member element its filter conditions include (Package.includeAsMember). */
   def importedMembership(r: Resolver, ns: Z, excluded: ZSet): ISZ[Z] = {
     var out = ISZ[Z]()
     excluded.add(ns)
     for (i <- Derived.ownedImports(r, ns)) {
-      out = importMemberships(r, i, out, excluded)
+      out = importMemberships(r = r, imp = i, acc = out, excluded = excluded)
     }
     excluded.remove(ns)
+    if (Adapters.adapterIs(r, ns, Cls.Package)) {
+      out = for (m <- out if Evaluation.includeAsMember(r, ns, Derived.memberElement(r, m))) yield m
+    }
     return out
   }
 
@@ -209,8 +216,9 @@ object Inheritance {
 
   /** TypeAdapter.getNonPrivateMembership: public, then protected (owned and imported), then inherited memberships. */
   def nonPrivateMembership(r: Resolver, t: Z, excludedNamespaces: ZSet, excludedTypes: ZSet, excludeImplied: B): ISZ[Z] = {
-    var out = membershipsOfVisibility(r, t, VisibilityKind.PUBLIC, excludedNamespaces)
-    out = addAllUnique(out, membershipsOfVisibility(r, t, VisibilityKind.PROTECTED, excludedNamespaces))
+    var out = membershipsOfVisibility(r = r, ns = t, visibility = VisibilityKind.PUBLIC, excluded = excludedNamespaces)
+    out = addAllUnique(out, membershipsOfVisibility(r = r, ns = t, visibility = VisibilityKind.PROTECTED,
+      excluded = excludedNamespaces))
     out = addAllUnique(out, inheritedMemberships(r = r, t = t, excludedNamespaces = excludedNamespaces,
       excludedTypes = excludedTypes, excludeImplied = excludeImplied))
     return out
@@ -245,7 +253,7 @@ object Inheritance {
           excludedTypes = excludedTypes, excludeImplied = excludeImplied)
       }
     }
-    for (general <- generalTypesOf(r, t, excludeImplied, -1) if general >= 0) {
+    for (general <- generalTypesOf(r = r, t = t, excludeImplied = excludeImplied, skip = -1) if general >= 0) {
       out = addNonPrivateMembership(r = r, t = general, acc = out, excludedNamespaces = excludedNamespaces,
         excludedTypes = excludedTypes, excludeImplied = excludeImplied)
     }
@@ -467,7 +475,8 @@ object Inheritance {
     for (p <- ownedParametersOf(r, t) if isResultParameter(r, p)) {
       return p
     }
-    for (general <- generalTypesOf(r, t, F, -1) if general >= 0 && !visited.contains(general)) {
+    for (general <- generalTypesOf(r = r, t = t, excludeImplied = F,
+      skip = -1) if general >= 0 && !visited.contains(general)) {
       val p = resultParameterVisiting(r, general, visited)
       if (p >= 0) {
         return p
@@ -648,7 +657,7 @@ object Inheritance {
           if (i < features.size) {
             val redefined = features(i)
             if (redefined >= 0 && redefined != f) {
-              Implied.addImplicitGeneralType(r, f, Cls.Redefinition, redefined)
+              Implied.addImplicitGeneralType(r = r, g = f, kind = Cls.Redefinition, general = redefined)
             }
           }
         }

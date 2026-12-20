@@ -24,7 +24,7 @@
  * NamespaceUtil.addAdditionalMembersTo with ConstructorExpressionAdapter.addResultTyping and
  * TransitionUsageAdapter.computeSource (org.omg.sysml.logic/.../util, adapter, delegate, (c) Model Driven Solutions,
  * Inc.).
- * Changed: what later steps of the port supply is not there yet (each marked TO DO).
+ * Changed: elements are numbers; created elements are added to the model, held outside its files.
  *****************************************************************************/
 package org.sireum.hamr.sysml.pilot.resolve
 
