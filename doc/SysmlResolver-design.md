@@ -1012,6 +1012,12 @@ build); aggregate counts are reported besides.
    memberships and visibility, redefinition, effective names (`TypeAdapter`, `TypeUtil`, `FeatureAdapter`,
    `FeatureUtil`, `UsageUtil`).
 5. **Transformation:** `ImplicitGeneralizationMap` and the 22 `doTransform`s, with their model changes.
+   *Known differences*, in models with unresolved names only (HAMR rejects them): the pilot keeps each unresolved
+   reference as a proxy of its own, as an implied general type and as a featuring type; the port has one
+   `Resolver.Proxy`, which it does not keep as an implied general type, so two unresolved featuring types of a
+   feature become one. The pilot finds library types from an element's closest element in a resource (through
+   `VirtualContainer` for a detached one); the port looks them up in the resolver's one library, which gives the
+   same types while the library has one provider.
 6. **Expressions and evaluation** that resolution needs: an expression's result namespace, package filters
    and semantic metadata, the evaluator functions they use, and the derived properties filters read by name.
 7. **Order and speed:** the pilot's order (transform each resource, then resolve it); each order of the files

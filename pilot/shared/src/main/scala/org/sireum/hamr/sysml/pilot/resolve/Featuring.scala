@@ -215,8 +215,8 @@ object Featuring {
   }
 
   /** addImplicitFeaturingTypesIfNecessary, by the adapter's override: ExpressionAdapter's (a bound of a multiplicity
-    * range: of an owned cross feature, the featuring types of the end owning it, else as a feature's from the
-    * multiplicity's owner; a feature value's expression, as a feature's; else nothing); FeatureAdapter's (a feature
+    * range: of an owned cross feature, the featuring types of the end owning it, else as a feature's, from the
+    * range; a feature value's expression, as a feature's; else nothing); FeatureAdapter's (a feature
     * owned by a feature, with no implicit featuring types, after its owner is transformed, the owner's featuring
     * types). */
   def addImplicitFeaturingTypesIfNecessary(r: Resolver, f: Z): Unit = {
@@ -231,7 +231,8 @@ object Featuring {
         if (Features.isOwnedCrossFeature(r, ownerFeature) && implicitOf(r, f).isEmpty) {
           addFeaturingTypes(r, f, featuringTypesOf(r, Derived.owningNamespace(r, ownerFeature)))
         } else {
-          featureAddImplicitFeaturingTypes(r, f, ownerFeature)
+          // FeatureAdapter's, which reads the expression's own owning namespace: the multiplicity range
+          featureAddImplicitFeaturingTypes(r, f, owner)
         }
       }
     } else if (Derived.isA(r, Derived.owningMembership(r, f), Cls.FeatureValue)) {
@@ -239,8 +240,7 @@ object Featuring {
     }
   }
 
-  /** FeatureAdapter.addImplicitFeaturingTypesIfNecessary, with the owner (the owning namespace, or for a multiplicity
-    * bound, as ExpressionAdapter reassigns it, the multiplicity's owner). */
+  /** FeatureAdapter.addImplicitFeaturingTypesIfNecessary, with the owner (the feature's owning namespace). */
   def featureAddImplicitFeaturingTypes(r: Resolver, f: Z, owner: Z): Unit = {
     if (Derived.isA(r, owner, Cls.Feature) && implicitOf(r, f).isEmpty) {
       Transform.transform(r, owner)

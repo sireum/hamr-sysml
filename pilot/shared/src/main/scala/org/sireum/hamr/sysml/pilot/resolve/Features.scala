@@ -146,7 +146,7 @@ object Features {
     * implied, cross-subsets the chain of the other end (of two) and the cross feature; with other than two ends,
     * the chain of a new feature (featured by the owning type, owned by the chain's first feature chaining) and the
     * cross feature, after which the cross feature gets its type featuring and the new feature is typed by the cross
-    * feature's featuring types. */
+    * feature's featuring types (typings with their type only, as the pilot's: their specific is unset). */
   def addCrossingSpecialization(r: Resolver, g: Z): Unit = {
     val ownedCrossFeature = ownedCrossFeatureOf(r, g)
     if (ownedCrossFeature < 0 || ownedCrossSubsetting(r, g) >= 0 ||
@@ -173,7 +173,6 @@ object Features {
       Featuring.addOwnedCrossFeatureTypeFeaturing(r, ownedCrossFeature)
       for (t <- Featuring.featuringTypesOf(r, ownedCrossFeature)) {
         val typing = r.md.newElement(Cls.FeatureTyping, -1)
-        r.md.setRefs(typing, Feat.FeatureTyping_typedFeature, ISZ(Ref.Known(firstFeature)))
         r.md.setRefs(typing, Feat.FeatureTyping_type, if (t >= 0) ISZ(Ref.Known(t)) else ISZ())
         r.md.insertChild(parent = firstFeature, feature = Feat.Element_ownedRelationship,
           position = r.md.childrenOf(firstFeature, Feat.Element_ownedRelationship).size, child = typing)

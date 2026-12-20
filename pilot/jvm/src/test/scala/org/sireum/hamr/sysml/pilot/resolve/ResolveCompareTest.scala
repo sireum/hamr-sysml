@@ -118,11 +118,12 @@ class ResolveCompareTest extends TestSuite {
 
   /** Compares, and fails if fewer than floor references, fewer than genFloor loaded elements' implied general types,
     * fewer than createdGenFloor created elements' implied general types, fewer than featuringFloor elements'
-    * implicit featuring types, or fewer than bindingFloor elements' implicit binding connectors match (the counts
-    * reached so far, so that a change that makes fewer match fails; raise them as more do). A created general type is compared by what it
+    * implicit featuring types, fewer than bindingFloor elements' implicit binding connectors, or fewer than
+    * createdRefFloor created elements' references match (the counts reached so far, so that a change that makes
+    * fewer match fails; raise them as more do). A created general type is compared by what it
     * is (a feature chain by its chaining features), and created elements by the ids PilotResolve gives them. */
   def compare(listing: Os.Path, root: Os.Path, floor: Int, genFloor: Int, createdGenFloor: Int, featuringFloor: Int,
-              bindingFloor: Int): Unit = {
+              bindingFloor: Int, createdRefFloor: Int): Unit = {
     assert(listing.exists, s"$listing does not exist")
     val sets = readSets(listing)
     var total = 0
@@ -142,10 +143,14 @@ class ResolveCompareTest extends TestSuite {
     var genByClass = Predef.Map[Predef.String, Int]()
     var createdElems = 0
     var createdElemsMatched = 0
-    // created feature chains whose implied general types (their defaults) only one side has computed: the pilot
-    // computes them lazily, as removeUnnecessaryImplicitGeneralTypes happens to ask, going through its HashMap of
-    // kinds in the hash order of their EClass objects; not compared
+    // created feature chains, on both sides, whose implied general type (their default, a subsetting of
+    // Base::things) only one side has computed: the pilot computes it lazily, as removeUnnecessaryImplicitGeneralTypes
+    // happens to ask, going through its HashMap of kinds in the hash order of their EClass objects; not compared
     var lazyChains = 0
+    // created elements' references (R lines), both ways
+    var refElems = 0
+    var refElemsMatched = 0
+    var refByClass = Predef.Map[Predef.String, Int]()
     // implicit featuring types (FeatureAdapter.implicitFeaturingTypes, in order), loaded and created elements
     var featElems = 0
     var featElemsMatched = 0
@@ -261,8 +266,8 @@ class ResolveCompareTest extends TestSuite {
       for (pre <- listedPreorders; e <- pre) findAllDetached(e)
       var qi = 0
       while (qi < detachedQueue.size) { preorder(detachedQueue(qi)).foreach(findAllDetached); qi += 1 }
-      // what a general type is: a created feature chain by its chaining features, another created element by its
-      // class, else its label
+      // what a general type or featuring type is: a created feature chain by its chaining features (two equivalent
+      // chains can be created), else its id
       val pilotChainings: Predef.Map[Predef.String, Vector[Predef.String]] = set.created.toVector.
         filter { case (_, c) => c.cls == "FeatureChaining" }.groupBy(_._2.container).
         map { case (k, v) => k -> v.sortBy(_._2.index).map(_._1) }
@@ -270,7 +275,7 @@ class ResolveCompareTest extends TestSuite {
         case scala.Some(c) if x.startsWith("H(") && depth < 8 => pilotChainings.get(x) match {
           case scala.Some(chs) =>
             chs.map(ch => pDesc(set.created(ch).refs.getOrElse(("chainingFeature", 0), "?"), depth + 1)).mkString("chain[", ",", "]")
-          case _ => s"(created ${c.cls})"
+          case _ => x
         }
         case _ => x
       }
@@ -278,8 +283,10 @@ class ResolveCompareTest extends TestSuite {
         if (g >= md.loaded && !lbl(g).contains("#N") && depth < 8) {
           val cs = Usages.chainingFeaturesOf(r, g)
           if (cs.nonEmpty) cs.elements.map(c => oDesc(c, depth + 1)).mkString("chain[", ",", "]")
-          else s"(created ${t.classes(md.classOf(g)).name.value})"
+          else lbl(g)
         } else lbl(g)
+      // the default general type of a feature chain
+      val thingsLabel = label(Implied.libraryType(r, ISZ(String("Base::things"))))
       def oursGens(g: Z): Vector[(Predef.String, Predef.String)] = r.implied.get(g) match {
         case Some(st) => (for (j <- 0 until st.kinds.size.toInt; x <- st.generals(j).elements)
           yield (t.classes(st.kinds(j)).name.value, oDesc(x, 0))).toVector.sorted
@@ -288,7 +295,8 @@ class ResolveCompareTest extends TestSuite {
       def compareGens(where: Predef.String, c: Predef.String, theirs0: Gens, ours: Vector[(Predef.String, Predef.String)],
                       isCreated: Boolean, isChain: Boolean): Unit = {
         val theirs = theirs0.map { case (kd, x) => (kd, pDesc(x, 0)) }.sorted
-        if (isChain && theirs.isEmpty != ours.isEmpty) lazyChains += 1
+        if (isChain && theirs.isEmpty != ours.isEmpty && (theirs ++ ours) == Vector(("Subsetting", thingsLabel)))
+          lazyChains += 1
         else if (theirs.nonEmpty || ours.nonEmpty) {
           if (isCreated) createdElems += 1
           else { genElems += 1; genEntries += theirs.size; genEntriesMatched += theirs.diff(theirs.diff(ours)).size }
@@ -337,6 +345,27 @@ class ResolveCompareTest extends TestSuite {
           }
         }
       }
+      // a created element's references, by feature and index (an unresolved one, a name with no reference number, is
+      // UNRESOLVED)
+      def oursRefs(g: Z): Refs = {
+        val c = md.classOf(g)
+        (for (f <- t.classFeatures(c).elements if t.features(f).kind == FeatureKind.Ref && t.storedFeature(c, f) == f;
+              rs = md.refsOf(g, f); i <- 0 until rs.size.toInt)
+          yield (t.features(f).name.value, i) -> (rs(i) match {
+            case x: Ref.Known => lbl(x.target)
+            case _ => "UNRESOLVED"
+          })).toMap
+      }
+      def compareRefs(where: Predef.String, c: Predef.String, theirs: Refs, ours: Refs): Unit = {
+        if (theirs.nonEmpty || ours.nonEmpty) {
+          refElems += 1
+          if (theirs == ours) refElemsMatched += 1
+          else {
+            refByClass += c -> (refByClass.getOrElse(c, 0) + 1)
+            allMismatches :+= s"${listing.name}\tR $c (created)\t$where\treferences\tours ${ours.toVector.sorted.mkString(" ")}\tpilot ${theirs.toVector.sorted.mkString(" ")}"
+          }
+        }
+      }
       def oursBindings(g: Z): Vector[Predef.String] = {
         val (member, feature) = Connectors.bindingsOf(r, g)
         member.elements.toVector.map(x => s"member:${lbl(x)}") ++ feature.elements.toVector.map(x => s"feature:${lbl(x)}")
@@ -363,11 +392,13 @@ class ResolveCompareTest extends TestSuite {
         val c = g.map(x => t.classes(md.classOf(x)).name.value).orElse(set.created.get(id).map(_.cls)).getOrElse("?")
         compareGens(where = id, c = c, theirs0 = set.created.get(id).map(_.gens).getOrElse(Vector()),
           ours = g.map(oursGens).getOrElse(Vector()), isCreated = true,
-          isChain = g.exists(x => Usages.chainingFeaturesOf(r, x).nonEmpty))
+          isChain = set.created.contains(id) && g.exists(x => Usages.chainingFeaturesOf(r, x).nonEmpty))
         compareFeaturing(where = id, c = s"$c (created)", theirs0 = set.created.get(id).map(_.featuring).getOrElse(Vector()),
           ours = g.map(oursFeaturing).getOrElse(Vector()))
         compareBindings(where = id, c = s"$c (created)", theirs = set.created.get(id).map(_.bindings).getOrElse(Vector()),
           ours = g.map(oursBindings).getOrElse(Vector()))
+        compareRefs(where = id, c = c, theirs = set.created.get(id).map(_.refs).getOrElse(Predef.Map()),
+          ours = g.map(oursRefs).getOrElse(Predef.Map()))
       }
       for ((f, elems) <- set.files if fileOf.contains(f); (i, refs) <- elems; ((feature, index), target) <- refs) {
         val k = fileOf(f)
@@ -416,6 +447,8 @@ class ResolveCompareTest extends TestSuite {
     for ((c, n) <- featByClass.toSeq.sortBy(-_._2).take(8)) println(s"      $c: $n elements differ")
     println(f"   implicit binding connectors: $bindElemsMatched of $bindElems elements match")
     for ((c, n) <- bindByClass.toSeq.sortBy(-_._2).take(8)) println(s"      $c: $n elements differ")
+    println(f"   created elements' references: $refElemsMatched of $refElems elements match")
+    for ((c, n) <- refByClass.toSeq.sortBy(-_._2).take(8)) println(s"      $c: $n elements differ")
     for (out <- scala.Option(System.getenv("KERML_RESOLVE_MISMATCHES")))
       java.nio.file.Files.write(java.nio.file.Paths.get(out), allMismatches.asJava.asInstanceOf[java.util.List[Predef.String]],
         java.nio.charset.StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND)
@@ -429,6 +462,8 @@ class ResolveCompareTest extends TestSuite {
     assert(featElemsMatched >= featuringFloor, s"${listing.name}: $featElemsMatched elements' implicit featuring types match, fewer than $featuringFloor")
     if (bindElemsMatched > bindingFloor) println(s"   ($bindElemsMatched elements' implicit binding connectors match, more than the floor $bindingFloor: raise it)")
     assert(bindElemsMatched >= bindingFloor, s"${listing.name}: $bindElemsMatched elements' implicit binding connectors match, fewer than $bindingFloor")
+    if (refElemsMatched > createdRefFloor) println(s"   ($refElemsMatched created elements' references match, more than the floor $createdRefFloor: raise it)")
+    assert(refElemsMatched >= createdRefFloor, s"${listing.name}: $refElemsMatched created elements' references match, fewer than $createdRefFloor")
   }
 
   def dumps: scala.Option[Os.Path] = {
@@ -439,30 +474,35 @@ class ResolveCompareTest extends TestSuite {
 
   "the standard library's references resolve as in the pilot" in {
     for (d <- dumps) compare(listing = d / "library-resolved.txt", root = pilotDir / "sysml.library",
-      floor = 31914, genFloor = 36020, createdGenFloor = 44742, featuringFloor = 70224, bindingFloor = 12054)
+      floor = 31914, genFloor = 36020, createdGenFloor = 44742, featuringFloor = 70224, bindingFloor = 12054,
+        createdRefFloor = 46226)
   }
 
   "the KerML examples' references resolve as in the pilot" in {
     for (d <- dumps) compare(listing = d / "kerml-resolved.txt", root = pilotDir / "kerml",
-      floor = 3232, genFloor = 2708, createdGenFloor = 1815, featuringFloor = 3748, bindingFloor = 466)
+      floor = 3232, genFloor = 2708, createdGenFloor = 1815, featuringFloor = 3748, bindingFloor = 466,
+        createdRefFloor = 2071)
   }
 
   "the SysML examples' references resolve as in the pilot" in {
     for (d <- dumps) compare(listing = d / "sysml-resolved.txt", root = pilotDir / "sysml",
-      floor = 16845, genFloor = 25221, createdGenFloor = 24800, featuringFloor = 40352, bindingFloor = 6426)
+      floor = 16845, genFloor = 25221, createdGenFloor = 24800, featuringFloor = 40352, bindingFloor = 6426,
+        createdRefFloor = 33785)
   }
 
   "HAMR's code generator models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "codegen-resolved.txt").exists)
       compare(listing = d / "codegen-resolved.txt",
         root = hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models", floor = 13167, genFloor = 9348,
-        createdGenFloor = 6268, featuringFloor = 13407, bindingFloor = 1585)
+        createdGenFloor = 6268, featuringFloor = 13407, bindingFloor = 1585,
+        createdRefFloor = 14976)
   }
 
   "HAMR's front end models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "frontend-resolved.txt").exists)
       compare(listing = d / "frontend-resolved.txt",
         root = hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", floor = 24343,
-        genFloor = 30778, createdGenFloor = 27617, featuringFloor = 47476, bindingFloor = 7131)
+        genFloor = 30778, createdGenFloor = 27617, featuringFloor = 47476, bindingFloor = 7131,
+        createdRefFloor = 39722)
   }
 }

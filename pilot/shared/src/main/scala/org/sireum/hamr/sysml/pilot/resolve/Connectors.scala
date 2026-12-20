@@ -65,16 +65,18 @@ object Connectors {
 
   /** ConnectorUtil.addConnectorEndTo: a new end feature, last among the connector's owned relationships (in a
     * feature membership), with a reference subsetting of the related feature (none for -1), which it owns if the
-    * related feature is a created one held nowhere. */
+    * related feature is a created one held nowhere. An unresolved related feature (Resolver.Proxy) is referenced as
+    * a name that has no reference number, so that it reads as unresolved (the pilot's proxy). */
   def addConnectorEndTo(r: Resolver, connector: Z, related: Z): Z = {
     val end = r.md.newElement(Cls.Feature, -1)
-    if (related >= 0) {
+    if (related != -1) {
       val subsetting = r.md.newElement(Cls.ReferenceSubsetting, -1)
       if (related >= r.md.loaded && r.md.containerOf(related) < 0) {
         r.md.insertChild(parent = subsetting, feature = Feat.Relationship_ownedRelatedElement, position = 0,
           child = related)
       }
-      r.md.setRefs(subsetting, Feat.ReferenceSubsetting_referencedFeature, ISZ(Ref.Known(related)))
+      val ref: Ref = if (related >= 0) Ref.Known(related) else Ref.Name("", ISZ())
+      r.md.setRefs(subsetting, Feat.ReferenceSubsetting_referencedFeature, ISZ(ref))
       r.md.insertChild(parent = end, feature = Feat.Element_ownedRelationship, position = 0, child = subsetting)
     }
     r.md.setValue(end, Feat.Feature_isEnd, Value.Bool(T))
@@ -338,20 +340,28 @@ object Connectors {
     return F
   }
 
-  /** FeatureReferenceExpression.referent: the referent if a feature (Base::Anything::self if there is none). */
+  /** FeatureReferenceExpression.referent: ExpressionUtil.getReferentFor (the member element of the first owned
+    * membership that is not a parameter membership and has one; an unresolved one, the pilot's proxy, counts, as
+    * Resolver.Proxy) if a feature (a proxy: the cross reference's feature); Base::Anything::self if there is none. */
   def referentOf(r: Resolver, e: Z): Z = {
-    val referent = Expressions.referentFor(r, e)
-    if (referent < 0) {
+    var referent: Z = -1
+    for (m <- Derived.ownedMemberships(r, e) if referent == -1 && !Derived.isA(r, m, Cls.ParameterMembership)) {
+      val x = Derived.memberElement(r, m)
+      referent = if (x >= 0) x else if (Derived.isA(r, m, Cls.OwningMembership)) -1
+      else r.refValueOrProxy(m, Feat.Membership_memberElement)
+    }
+    if (referent == -1) {
       return Implied.libraryType(r, ISZ("Base::Anything::self"))
     }
-    return if (Derived.isA(r, referent, Cls.Feature)) referent else -1
+    return if (referent == Resolver.Proxy || Derived.isA(r, referent, Cls.Feature)) referent else -1
   }
 
-  /** FeatureReferenceExpressionAdapter.addReferenceConnector: the referent bound to the result. */
+  /** FeatureReferenceExpressionAdapter.addReferenceConnector: the referent (an unresolved one too) bound to the
+    * result. */
   def addReferenceConnector(r: Resolver, e: Z): Unit = {
     val referent = referentOf(r, e)
     val result = Inheritance.resultParameterOf(r, e)
-    if (referent >= 0 && result >= 0) {
+    if (referent != -1 && result >= 0) {
       addBindingConnector(r = r, t = e, source = referent, target = result)
     }
   }
