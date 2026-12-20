@@ -52,8 +52,8 @@ object Naming {
 
   /** Element.effectiveName(), by the class's delegate. */
   def effectiveName(r: Resolver, g: Z): Option[String] = {
-    // (LifeClass, whose name is "Life", is not a metamodel class: the pilot creates its elements while transforming.
-    // TO DO (phase 2 step 5).)
+    // (LifeClass, whose name is "Life", is not a metamodel class here: nothing in the pilot 2026-10 creates one, only
+    // its effectiveName delegate is left.)
     val c = implementingClass(r, g, ISZ(Cls.Feature, Cls.ConjugatedPortDefinition))
     if (c == Cls.Feature) {
       return computeEffectiveName(r, g, HashSet.empty, T)

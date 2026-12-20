@@ -474,35 +474,34 @@ class ResolveCompareTest extends TestSuite {
 
   "the standard library's references resolve as in the pilot" in {
     for (d <- dumps) compare(listing = d / "library-resolved.txt", root = pilotDir / "sysml.library",
-      floor = 31914, genFloor = 36020, createdGenFloor = 44742, featuringFloor = 70224, bindingFloor = 12054,
-        createdRefFloor = 46226)
+      floor = 31921, genFloor = 36121, createdGenFloor = 44742, featuringFloor = 70224, bindingFloor = 12054,
+      createdRefFloor = 46226)
   }
 
   "the KerML examples' references resolve as in the pilot" in {
     for (d <- dumps) compare(listing = d / "kerml-resolved.txt", root = pilotDir / "kerml",
-      floor = 3232, genFloor = 2708, createdGenFloor = 1815, featuringFloor = 3748, bindingFloor = 466,
-        createdRefFloor = 2071)
+      floor = 3233, genFloor = 2725, createdGenFloor = 1815, featuringFloor = 3748, bindingFloor = 466,
+      createdRefFloor = 2071)
   }
 
   "the SysML examples' references resolve as in the pilot" in {
     for (d <- dumps) compare(listing = d / "sysml-resolved.txt", root = pilotDir / "sysml",
-      floor = 16845, genFloor = 25221, createdGenFloor = 24800, featuringFloor = 40352, bindingFloor = 6426,
-        createdRefFloor = 33785)
+      floor = 16847, genFloor = 25317, createdGenFloor = 24801, featuringFloor = 40352, bindingFloor = 6426,
+      createdRefFloor = 33787)
   }
 
   "HAMR's code generator models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "codegen-resolved.txt").exists)
       compare(listing = d / "codegen-resolved.txt",
-        root = hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models", floor = 13167, genFloor = 9348,
-        createdGenFloor = 6268, featuringFloor = 13407, bindingFloor = 1585,
-        createdRefFloor = 14976)
+        root = hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models", floor = 13167, genFloor = 9352,
+        createdGenFloor = 6268, featuringFloor = 13407, bindingFloor = 1585, createdRefFloor = 14976)
   }
 
   "HAMR's front end models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "frontend-resolved.txt").exists)
       compare(listing = d / "frontend-resolved.txt",
-        root = hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", floor = 24343,
-        genFloor = 30778, createdGenFloor = 27617, featuringFloor = 47476, bindingFloor = 7131,
-        createdRefFloor = 39722)
+        root = hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", floor = 24346,
+        genFloor = 30891, createdGenFloor = 27618, featuringFloor = 47476, bindingFloor = 7131,
+        createdRefFloor = 39724)
   }
 }

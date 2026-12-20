@@ -52,7 +52,8 @@ object Transform {
   }
 
   /** doTransform, by the adapter. First, FlowEndAdapter's flow end subsetting, flow feature redefinition and
-    * direction; FlowAdapter's and FlowUsageAdapter's connector ends. FeatureAdapter: its featuring type, value
+    * direction; FlowAdapter's and FlowUsageAdapter's connector ends (then FlowUsageAdapter's message made abstract).
+    * FeatureAdapter: its featuring type, value
     * connector (UsageAdapter's override: a subject parameter's), computed redefinitions forced, then TypeAdapter's
     * (NamespaceAdapter's additional members, ElementAdapter's caches cleared; then the implicit general types
     * computed and the unnecessary ones removed), then the owned cross feature's type featuring. Then, after the
@@ -72,8 +73,10 @@ object Transform {
       addFlowFeatureDirection(r, g)
     }
     if (Adapters.adapterIs(r, g, Cls.Flow) || Adapters.adapterIs(r, g, Cls.FlowUsage)) {
-      // TO DO (phase 2 step 5b): FlowUsageAdapter.makeMessageAbstract, after this
       transformConnectorEndsOf(r, g)
+      if (Adapters.adapterIs(r, g, Cls.FlowUsage)) {
+        makeMessageAbstract(r, g)
+      }
     }
     val isFeature = Adapters.adapterIs(r, g, Cls.Feature)
     if (isFeature) {
@@ -146,10 +149,38 @@ object Transform {
     }
   }
 
+  /** FlowUsageAdapter.makeMessageAbstract: a message (a flow usage with no owned end features) with fewer than two
+    * related features is abstract. */
+  def makeMessageAbstract(r: Resolver, g: Z): Unit = {
+    if (Derived.isA(r, g, Cls.FlowUsage) &&
+      !ops.ISZOps(Inheritance.ownedFeatures(r, g)).exists((f: Z) => Derived.bool(r, f, Feat.Feature_isEnd)) &&
+      Connectors.relatedFeaturesOf(r, g).size < 2) {
+      r.md.setValue(g, Feat.Type_isAbstract, Value.Bool(T))
+    }
+  }
+
   /** addResultTyping, by the adapter's override. FeatureChainExpressionAdapter's: the result subsets the chain of
-    * the source parameter (the first owned input feature) and its source target feature. InvocationExpressionAdapter's:
-    * the owned result parameter is typed by (or subsets) an instantiated type that is not a function's. */
+    * the source parameter (the first owned input feature) and its source target feature. IndexExpressionAdapter's:
+    * after the first argument is transformed, the result subsets its result, unless that specializes
+    * Collections::Collection. SelectExpressionAdapter's: after the first argument is transformed, the result subsets
+    * its result. InvocationExpressionAdapter's: the owned result parameter is typed by (or subsets) an instantiated
+    * type that is not a function's. */
   def addResultTyping(r: Resolver, e: Z): Unit = {
+    if (Adapters.adapterIs(r, e, Cls.IndexExpression) || Adapters.adapterIs(r, e, Cls.SelectExpression)) {
+      val arguments = Expressions.argumentOf(r, e)
+      if (arguments.nonEmpty) {
+        val argument = arguments(0)
+        transform(r, argument)
+        val argumentResult = Inheritance.resultParameterOf(r, argument)
+        val isCollection: B = Adapters.adapterIs(r, e, Cls.IndexExpression) && specializes(r = r, sub = argumentResult,
+          sup = Implied.libraryType(r, ISZ("Collections::Collection")), visited = Scopes.newSet)
+        val result = Inheritance.resultParameterOf(r, e)
+        if (!isCollection && result >= 0 && argumentResult >= 0) {
+          Implied.addImplicitGeneralType(r = r, g = result, kind = Cls.Subsetting, general = argumentResult)
+        }
+      }
+      return
+    }
     if (Adapters.adapterIs(r, e, Cls.FeatureChainExpression)) {
       val result = Inheritance.resultParameterOf(r, e)
       val sourceTarget = Expressions.sourceTargetFeature(r, e)

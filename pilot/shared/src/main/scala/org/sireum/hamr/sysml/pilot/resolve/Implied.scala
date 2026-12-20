@@ -153,7 +153,8 @@ object Implied {
       } else {
         setState(r, g, s(kinds = s.kinds :+ kind, generals = s.generals :+ ISZ(general)))
       }
-      // TO DO (phase 2 step 5b): VirtualContainer.attach(general, g) for a general type created for g
+      // (the pilot also attaches a created general type to g as its VirtualContainer, which only library lookup
+      // reads; the port's library lookup does not need it: the design doc, phase 2 step 5)
     }
   }
 
@@ -224,10 +225,10 @@ object Implied {
 
   /** computeImplicitGeneralTypes, by the adapter's override: AcceptActionUsageAdapter's, FlowEndAdapter's,
     * SendActionUsageAdapter's and TerminateActionUsageAdapter's only compute their redefinitions (the actions' add
-    * their default general types first); TriggerInvocationExpressionAdapter's adds its kind's function first; OperatorExpressionAdapter's adds the operator's
-    * function; ConstraintUsageAdapter's adds a requirement constraint's kind first, and its checked constraint and
-    * performance kinds after; FeatureAdapter computes its redefinitions first. TO DO (step 5c): the overrides of
-    * SatisfyRequirementUsage (a satisfied viewpoint's subsetting, in a view). */
+    * their default general types first); TriggerInvocationExpressionAdapter's adds its kind's function first;
+    * OperatorExpressionAdapter's adds the operator's function; SatisfyRequirementUsageAdapter's adds a satisfied
+    * viewpoint's subsetting first; ConstraintUsageAdapter's adds its requirement constraint subsetting first
+    * (addRequirementConstraintSubsetting), and its checked constraint and performance kinds after; FeatureAdapter computes its redefinitions first. */
   def computeImplicitGeneralTypes(r: Resolver, g: Z): Unit = {
     if (Adapters.adapterIs(r, g, Cls.AcceptActionUsage) || Adapters.adapterIs(r, g, Cls.FlowEnd) ||
       Adapters.adapterIs(r, g, Cls.SendActionUsage) || Adapters.adapterIs(r, g, Cls.TerminateActionUsage)) {
@@ -251,17 +252,12 @@ object Implied {
         case _ =>
       }
     }
+    if (Adapters.adapterIs(r, g, Cls.SatisfyRequirementUsage)) {
+      addSatisfiedViewpointSubsetting(r, g)
+    }
     val constraint = Adapters.adapterIs(r, g, Cls.ConstraintUsage)
     if (constraint) {
-      // ConstraintUsageAdapter: a requirement's constraint subsets the library feature for its kind, first
-      val m = Derived.owningRelationship(r, g)
-      if (Derived.isA(r, m, Cls.RequirementConstraintMembership)) {
-        Inheritance.enumName(ISZ("assumption", "requirement"),
-          Inheritance.enumLiteral(r, m, Feat.RequirementConstraintMembership_kind)) match {
-          case Some(kind) => addDefaultGeneralTypeOfKind(r, g, kind)
-          case _ =>
-        }
-      }
+      addRequirementConstraintSubsetting(r, g)
     }
     if (Adapters.adapterIs(r, g, Cls.Feature)) {
       addComputedRedefinitions(r, g, -1)
@@ -281,6 +277,71 @@ object Implied {
       }
       if (isBehaviorOwned(r, g)) {
         addDefaultGeneralTypeOfKind(r, g, "enclosedPerformance")
+      }
+    }
+  }
+
+  /** addRequirementConstraintSubsetting, by the adapter's override. ConcernUsageAdapter's: a framed concern subsets
+    * the library feature for its class's "concern" kind (UsageAdapter.addSubsetting). RequirementUsageAdapter's: a
+    * verified requirement (UsageUtil.isVerifiedRequirement: owned through a requirement verification membership of an
+    * objective of a verification case definition or usage) gets the default for "verification". Else
+    * ConstraintUsageAdapter's: a constraint owned through a requirement constraint membership gets the default for
+    * its kind. */
+  def addRequirementConstraintSubsetting(r: Resolver, g: Z): Unit = {
+    val m = Derived.owningRelationship(r, g)
+    if (Adapters.adapterIs(r, g, Cls.ConcernUsage) && Derived.isA(r, m, Cls.FramedConcernMembership)) {
+      Adapters.defaultSupertypeFor(r.md.classOf(g), "concern") match {
+        case Some(n) =>
+          val feature = libraryType(r, ISZ(n))
+          if (Derived.isA(r, feature, Cls.Feature)) {
+            addImplicitGeneralType(r = r, g = g, kind = Cls.Subsetting, general = feature)
+          }
+        case _ =>
+      }
+      return
+    }
+    if (Adapters.adapterIs(r, g, Cls.RequirementUsage) && Derived.isA(r, m, Cls.RequirementVerificationMembership)) {
+      val owningType = Derived.owningType(r, g)
+      if (Derived.isA(r, owningType, Cls.RequirementUsage) &&
+        Derived.isA(r, Derived.owningMembership(r, owningType), Cls.ObjectiveMembership)) {
+        val caseType = Derived.owningType(r, owningType)
+        if (Derived.isA(r, caseType, Cls.VerificationCaseDefinition) || Derived.isA(r, caseType, Cls.VerificationCaseUsage)) {
+          addDefaultGeneralTypeOfKind(r, g, "verification")
+          return
+        }
+      }
+    }
+    if (Derived.isA(r, m, Cls.RequirementConstraintMembership)) {
+      Inheritance.enumName(ISZ("assumption", "requirement"),
+        Inheritance.enumLiteral(r, m, Feat.RequirementConstraintMembership_kind)) match {
+        case Some(kind) => addDefaultGeneralTypeOfKind(r, g, kind)
+        case _ =>
+      }
+    }
+  }
+
+  /** SatisfyRequirementUsageAdapter.addSatisfiedViewpointSubsetting: in a view definition or usage, without a
+    * subject parameter with a feature value (UsageUtil.getSatisfyingFeatureValueOf), a satisfied requirement
+    * (SatisfyRequirementUsage.satisfiedRequirement: the effective referenced requirement) that is a viewpoint
+    * subsets the library feature for its class's "satisfied" kind (UsageAdapter.addSubsetting). */
+  def addSatisfiedViewpointSubsetting(r: Resolver, g: Z): Unit = {
+    val owningType = Derived.owningType(r, g)
+    if (!(Derived.isA(r, owningType, Cls.ViewDefinition) || Derived.isA(r, owningType, Cls.ViewUsage))) {
+      return
+    }
+    val subject = Connectors.ownedFeatureByMembership(r, g, Cls.SubjectMembership)
+    if (subject >= 0 && Expressions.valuationFor(r, subject) >= 0) {
+      return
+    }
+    val satisfied = Naming.effectiveReferencedFeatureOf(r, g, Cls.RequirementUsage)
+    if (Derived.isA(r, satisfied, Cls.ViewpointUsage)) {
+      Adapters.defaultSupertypeFor(r.md.classOf(satisfied), "satisfied") match {
+        case Some(n) =>
+          val feature = libraryType(r, ISZ(n))
+          if (Derived.isA(r, feature, Cls.Feature)) {
+            addImplicitGeneralType(r = r, g = g, kind = Cls.Subsetting, general = feature)
+          }
+        case _ =>
       }
     }
   }
@@ -886,9 +947,14 @@ object Implied {
     return F
   }
 
-  /** FeatureAdapter.isBehaviorOwned (FeatureUtil.isPerformanceFeature): owned by a behavior or step. */
+  /** isBehaviorOwned, by the adapter's override: AssertConstraintUsageAdapter's, owned by an action definition or
+    * usage; FeatureAdapter's (FeatureUtil.isPerformanceFeature), owned by a behavior or step. */
   def isBehaviorOwned(r: Resolver, f: Z): B = {
     val o = Derived.owningType(r, f)
+    if (Adapters.adapterIs(r, f, Cls.AssertConstraintUsage)) {
+      // AssertConstraintUsageAdapter's: owned by an action definition or usage
+      return Derived.isA(r, o, Cls.ActionDefinition) || Derived.isA(r, o, Cls.ActionUsage)
+    }
     return Derived.isA(r, o, Cls.Behavior) || Derived.isA(r, o, Cls.Step)
   }
 

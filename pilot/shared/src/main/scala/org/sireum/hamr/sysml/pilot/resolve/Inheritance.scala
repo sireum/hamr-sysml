@@ -30,7 +30,7 @@
  * getGeneralTypesOf, getFeatureOf, getEndFeatureOf, getDirectedFeatureOf, getOwnedParametersOf,
  * getAllParametersOf, getResultParameterOf, getOwnedResultParameterOf), FeatureUtil (isParameter, isResultParameter,
  * getBasicFeatureOf), ExpressionUtil.isConstructorResult; from .../delegate: Type_allSupertypes, Type_supertypes,
- * Namespace_ownedMember; each (c) Model Driven Solutions, Inc. (and 2026 Obeo). Changed: lists are sequences of
+ * Feature_supertypes, Namespace_ownedMember; each (c) Model Driven Solutions, Inc. (and 2026 Obeo). Changed: lists are sequences of
  * element ids, the pilot's unique ELists by appending only what is not there; the adapters' caches are the
  * resolver's.
  *****************************************************************************/
@@ -179,7 +179,20 @@ object Inheritance {
     return out
   }
 
-  /** Type_allSupertypes: the supertypes, depth first, each once. */
+  /** Type.supertypes(excludeImplied) (Type_supertypes: TypeUtil.getSupertypesOf); for a feature
+    * (Feature_supertypes), then its feature target (its last chaining feature) if that is not the feature itself. */
+  def supertypesOperation(r: Resolver, t: Z, excludeImplied: B): ISZ[Z] = {
+    val out = supertypesOf(r, t, excludeImplied)
+    if (Derived.isA(r, t, Cls.Feature)) {
+      val target = Naming.basicFeatureOf(r, t)
+      if (target != t) {
+        return out :+ target
+      }
+    }
+    return out
+  }
+
+  /** Type_allSupertypes: the supertypes (Type.supertypes(false)), depth first, each once. */
   def allSupertypes(r: Resolver, t: Z): ISZ[Z] = {
     val visited = Scopes.newSet
     return allSupertypesFrom(r, t, visited)
@@ -187,7 +200,7 @@ object Inheritance {
 
   def allSupertypesFrom(r: Resolver, t: Z, visited: ZSet): ISZ[Z] = {
     var out = ISZ[Z]()
-    for (s <- supertypesOf(r, t, F) if s >= 0 && !visited.contains(s)) {
+    for (s <- supertypesOperation(r, t, F) if s >= 0 && !visited.contains(s)) {
       visited.add(s)
       out = (out :+ s) ++ allSupertypesFrom(r, s, visited)
     }
