@@ -37,10 +37,12 @@ class ResolveCompareTest extends TestSuite {
 
   /** An element created since loading (in a file: "file#N<k>"; detached: "H(owner)slot[k]/path"): its class, its
     * container's id and its index there, its references and its implied general types. */
-  case class PCreated(cls: Predef.String, container: Predef.String, index: Int, refs: Refs, gens: Gens)
+  case class PCreated(cls: Predef.String, container: Predef.String, index: Int, refs: Refs, gens: Gens,
+                      featuring: Vector[Predef.String])
 
   case class PSet(label: Predef.String, order: Vector[Predef.String], files: Vector[(Predef.String, Predef.Map[Int, Refs])],
-                  gens: Predef.Map[Predef.String, Predef.Map[Int, Gens]], created: Predef.Map[Predef.String, PCreated])
+                  gens: Predef.Map[Predef.String, Predef.Map[Int, Gens]], created: Predef.Map[Predef.String, PCreated],
+                  featuring: Predef.Map[Predef.String, Predef.Map[Int, Vector[Predef.String]]])
 
   def readSets(path: Os.Path): Vector[PSet] = {
     var sets = Vector[PSet]()
@@ -52,17 +54,21 @@ class ResolveCompareTest extends TestSuite {
     var gens = Predef.Map[Predef.String, Predef.Map[Int, Gens]]()
     var fileGens = Predef.Map[Int, Gens]()
     var created = Predef.Map[Predef.String, PCreated]()
+    var featuring = Predef.Map[Predef.String, Predef.Map[Int, Vector[Predef.String]]]()
+    var fileFeaturing = Predef.Map[Int, Vector[Predef.String]]()
     var elem = -1
     var createdId: Predef.String = null // the created element being read
     var inDetached = false
     def endFile(): Unit = {
-      if (file != null) { files :+= (file, elems); gens += file -> fileGens }
-      file = null; elems = Predef.Map(); fileGens = Predef.Map(); elem = -1; createdId = null
+      if (file != null) { files :+= (file, elems); gens += file -> fileGens; featuring += file -> fileFeaturing }
+      file = null; elems = Predef.Map(); fileGens = Predef.Map(); fileFeaturing = Predef.Map(); elem = -1; createdId = null
     }
     def endSet(): Unit = {
       endFile()
-      if (label != null) sets :+= PSet(label = label, order = order, files = files, gens = gens, created = created)
-      order = Vector(); files = Vector(); gens = Predef.Map(); created = Predef.Map(); inDetached = false
+      if (label != null) sets :+= PSet(label = label, order = order, files = files, gens = gens, created = created,
+        featuring = featuring)
+      order = Vector(); files = Vector(); gens = Predef.Map(); created = Predef.Map(); featuring = Predef.Map()
+      inDetached = false
     }
     def updateCreated(f: PCreated => PCreated): Unit = if (createdId != null) created += createdId -> f(created(createdId))
     for (line <- scala.io.Source.fromFile(path.value.value, "UTF-8").getLines()) {
@@ -77,12 +83,14 @@ class ResolveCompareTest extends TestSuite {
           createdId = if (elem >= 0) null else if (inDetached) p(1) else if (file != null) s"$file#${p(1)}" else null
           if (createdId != null)
             created += createdId -> PCreated(cls = p(2), container = p(3), index = scala.util.Try(p(5).toInt).getOrElse(0),
-              refs = Predef.Map(), gens = Vector())
+              refs = Predef.Map(), gens = Vector(), featuring = Vector())
         case "R" if elem >= 0 =>
           elems += elem -> (elems.getOrElse(elem, Predef.Map()) + ((p(1), p(2).toInt) -> p(3)))
         case "R" => updateCreated(c => c.copy(refs = c.refs + ((p(1), p(2).toInt) -> p(3))))
         case "G" if elem >= 0 => fileGens += elem -> (fileGens.getOrElse(elem, Vector()) :+ (p(1), p(2)))
         case "G" => updateCreated(c => c.copy(gens = c.gens :+ (p(1), p(2))))
+        case "T" if elem >= 0 => fileFeaturing += elem -> (fileFeaturing.getOrElse(elem, Vector()) :+ p(1))
+        case "T" => updateCreated(c => c.copy(featuring = c.featuring :+ p(1)))
         case _ =>
       }
     }
@@ -98,10 +106,11 @@ class ResolveCompareTest extends TestSuite {
     else root / label
 
   /** Compares, and fails if fewer than floor references, fewer than genFloor loaded elements' implied general types,
-    * or fewer than createdGenFloor created elements' implied general types match (the counts reached so far, so that
+    * fewer than createdGenFloor created elements' implied general types, or fewer than featuringFloor elements'
+    * implicit featuring types match (the counts reached so far, so that
     * a change that makes fewer match fails; raise them as more do). A created general type is compared by what it
     * is (a feature chain by its chaining features), and created elements by the ids PilotResolve gives them. */
-  def compare(listing: Os.Path, root: Os.Path, floor: Int, genFloor: Int, createdGenFloor: Int): Unit = {
+  def compare(listing: Os.Path, root: Os.Path, floor: Int, genFloor: Int, createdGenFloor: Int, featuringFloor: Int): Unit = {
     assert(listing.exists, s"$listing does not exist")
     val sets = readSets(listing)
     var total = 0
@@ -121,6 +130,10 @@ class ResolveCompareTest extends TestSuite {
     var genByClass = Predef.Map[Predef.String, Int]()
     var createdElems = 0
     var createdElemsMatched = 0
+    // implicit featuring types (FeatureAdapter.implicitFeaturingTypes, in order), loaded and created elements
+    var featElems = 0
+    var featElemsMatched = 0
+    var featByClass = Predef.Map[Predef.String, Int]()
     var genExamples = Predef.Map[Predef.String, Vector[Predef.String]]()
     // the pilot's index provider is one per process: loaded in the first set, it stays for the next ones
     var indexLoaded: B = F
@@ -200,10 +213,21 @@ class ResolveCompareTest extends TestSuite {
           }
         }
       }
+      def findDetachedFeaturing(g: Z): Unit = {
+        val ts = Featuring.implicitOf(r, g)
+        for (k <- 0 until ts.size.toInt) {
+          val x = ts(k)
+          if (x >= md.loaded && !ourIds.contains(x) && md.containerOf(x) < 0 && md.fileOf(x) < 0) {
+            ownedPath(x, s"H(${lbl(g)})T[$k]")
+            detachedQueue += x
+          }
+        }
+      }
+      def findAllDetached(g: Z): Unit = { findDetached(g); findDetachedFeaturing(g) }
       def lbl(g: Z): Predef.String = if (g < 0) "UNRESOLVED" else ourIds.getOrElse(g, label(g))
-      for (pre <- listedPreorders; e <- pre) findDetached(e)
+      for (pre <- listedPreorders; e <- pre) findAllDetached(e)
       var qi = 0
-      while (qi < detachedQueue.size) { preorder(detachedQueue(qi)).foreach(findDetached); qi += 1 }
+      while (qi < detachedQueue.size) { preorder(detachedQueue(qi)).foreach(findAllDetached); qi += 1 }
       // what a general type is: a created feature chain by its chaining features, another created element by its
       // class, else its label
       val pilotChainings: Predef.Map[Predef.String, Vector[Predef.String]] = set.created.toVector.
@@ -255,6 +279,28 @@ class ResolveCompareTest extends TestSuite {
             ours = oursGens(g), isCreated = false)
         }
       }
+      // implicit featuring types, in order, of loaded elements, then of created ones by id
+      def compareFeaturing(where: Predef.String, c: Predef.String, theirs0: Vector[Predef.String], ours: Vector[Predef.String]): Unit = {
+        val theirs = theirs0.map(x => pDesc(x, 0))
+        if (theirs.nonEmpty || ours.nonEmpty) {
+          featElems += 1
+          if (theirs == ours) featElemsMatched += 1
+          else {
+            featByClass += c -> (featByClass.getOrElse(c, 0) + 1)
+            allMismatches :+= s"${listing.name}\tT $c\t$where\tfeaturing\tours ${ours.mkString(" ")}\tpilot ${theirs.mkString(" ")}"
+          }
+        }
+      }
+      def oursFeaturing(g: Z): Vector[Predef.String] = Featuring.implicitOf(r, g).elements.toVector.map(x => oDesc(x, 0))
+      for ((f, _) <- set.files if fileOf.contains(f)) {
+        val k = fileOf(f)
+        val pilotFeaturing = set.featuring.getOrElse(f, Predef.Map[Int, Vector[Predef.String]]())
+        for (i <- 0 until (md.fileStart(k + 1) - md.fileStart(k)).toInt) {
+          val g = md.fileStart(k) + i
+          compareFeaturing(where = s"$f #$i", c = t.classes(md.classOf(g)).name.value,
+            theirs0 = pilotFeaturing.getOrElse(i, Vector()), ours = oursFeaturing(g))
+        }
+      }
       // each created element's, by id (one the other side does not have has none)
       val ourById = ourIds.map { case (g, id) => id -> g }
       for (id <- (set.created.keySet.filter(id => fileOf.contains(id.split("#N")(0)) || id.startsWith("H(")) ++ ourById.keySet).toVector.sorted) {
@@ -262,6 +308,8 @@ class ResolveCompareTest extends TestSuite {
         val c = g.map(x => t.classes(md.classOf(x)).name.value).orElse(set.created.get(id).map(_.cls)).getOrElse("?")
         compareGens(where = id, c = c, theirs0 = set.created.get(id).map(_.gens).getOrElse(Vector()),
           ours = g.map(oursGens).getOrElse(Vector()), isCreated = true)
+        compareFeaturing(where = id, c = s"$c (created)", theirs0 = set.created.get(id).map(_.featuring).getOrElse(Vector()),
+          ours = g.map(oursFeaturing).getOrElse(Vector()))
       }
       for ((f, elems) <- set.files if fileOf.contains(f); (i, refs) <- elems; ((feature, index), target) <- refs) {
         val k = fileOf(f)
@@ -306,6 +354,8 @@ class ResolveCompareTest extends TestSuite {
       println(s"      $c: $n elements differ")
       for (e <- genExamples.getOrElse(c, Vector())) println(s"         $e")
     }
+    println(f"   implicit featuring types: $featElemsMatched of $featElems elements match")
+    for ((c, n) <- featByClass.toSeq.sortBy(-_._2).take(8)) println(s"      $c: $n elements differ")
     for (out <- scala.Option(System.getenv("KERML_RESOLVE_MISMATCHES")))
       java.nio.file.Files.write(java.nio.file.Paths.get(out), allMismatches.asJava.asInstanceOf[java.util.List[Predef.String]],
         java.nio.charset.StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND)
@@ -315,6 +365,8 @@ class ResolveCompareTest extends TestSuite {
     assert(genElemsMatched >= genFloor, s"${listing.name}: $genElemsMatched elements' implied general types match, fewer than $genFloor")
     if (createdElemsMatched > createdGenFloor) println(s"   ($createdElemsMatched created elements' implied general types match, more than the floor $createdGenFloor: raise it)")
     assert(createdElemsMatched >= createdGenFloor, s"${listing.name}: $createdElemsMatched created elements' implied general types match, fewer than $createdGenFloor")
+    if (featElemsMatched > featuringFloor) println(s"   ($featElemsMatched elements' implicit featuring types match, more than the floor $featuringFloor: raise it)")
+    assert(featElemsMatched >= featuringFloor, s"${listing.name}: $featElemsMatched elements' implicit featuring types match, fewer than $featuringFloor")
   }
 
   def dumps: scala.Option[Os.Path] = {
@@ -325,30 +377,35 @@ class ResolveCompareTest extends TestSuite {
 
   "the standard library's references resolve as in the pilot" in {
     for (d <- dumps) compare(listing = d / "library-resolved.txt", root = pilotDir / "sysml.library",
-      floor = 31914, genFloor = 36017, createdGenFloor = 103)
+      floor = 31914, genFloor = 36020, createdGenFloor = 158,
+      featuringFloor = 38056)
   }
 
   "the KerML examples' references resolve as in the pilot" in {
     for (d <- dumps) compare(listing = d / "kerml-resolved.txt", root = pilotDir / "kerml",
-      floor = 3232, genFloor = 2706, createdGenFloor = 86)
+      floor = 3232, genFloor = 2706, createdGenFloor = 95,
+      featuringFloor = 2505)
   }
 
   "the SysML examples' references resolve as in the pilot" in {
     for (d <- dumps) compare(listing = d / "sysml-resolved.txt", root = pilotDir / "sysml",
-      floor = 16845, genFloor = 25218, createdGenFloor = 597)
+      floor = 16845, genFloor = 25218, createdGenFloor = 707,
+      featuringFloor = 22818)
   }
 
   "HAMR's code generator models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "codegen-resolved.txt").exists)
       compare(listing = d / "codegen-resolved.txt",
         root = hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models", floor = 13167, genFloor = 9348,
-        createdGenFloor = 0)
+        createdGenFloor = 0,
+      featuringFloor = 9128)
   }
 
   "HAMR's front end models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "frontend-resolved.txt").exists)
       compare(listing = d / "frontend-resolved.txt",
         root = hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", floor = 24343,
-        genFloor = 30773, createdGenFloor = 683)
+        genFloor = 30773, createdGenFloor = 802,
+      featuringFloor = 28059)
   }
 }

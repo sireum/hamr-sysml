@@ -522,9 +522,13 @@ object Inheritance {
     }
   }
 
-  /** Element.owner: the owning related element of its owning relationship. */
+  /** Element.owner: the owning related element of its owning relationship (-1: none, as for a root). */
   @pure def ownerOf(r: Resolver, g: Z): Z = {
-    return if (g < 0) -1 else Derived.owningRelatedElement(r, Derived.owningRelationship(r, g))
+    if (g < 0) {
+      return -1
+    }
+    val rel = Derived.owningRelationship(r, g)
+    return if (rel < 0) -1 else Derived.owningRelatedElement(r, rel)
   }
 
   /** FeatureAdapter.isStartingAtFeature: owned by a feature that is the first parameter of the assignment action

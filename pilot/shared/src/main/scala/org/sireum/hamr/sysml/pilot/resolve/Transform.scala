@@ -52,13 +52,15 @@ object Transform {
   }
 
   /** doTransform, by the adapter. First, FlowEndAdapter's flow end subsetting, flow feature redefinition and
-    * direction; FlowAdapter's and FlowUsageAdapter's connector ends. FeatureAdapter: featuring type and value connector (TO DO, phase 2 step 5b),
-    * computed redefinitions forced, then TypeAdapter's (NamespaceAdapter's additional members, ElementAdapter's
-    * caches cleared; then the implicit general types computed and the unnecessary ones removed), then the owned
-    * cross feature's featuring (TO DO, 5b). ExpressionAdapter's featuring types and result connector (TO DO, 5b)
-    * follow; then FeatureReferenceExpressionAdapter's reference connector (TO DO, 5b) and result subsetting, or
-    * InvocationExpressionAdapter's self result connector (TO DO, 5b) and result typing, and
-    * FeatureChainExpressionAdapter's target redefinition. TO DO (step 5c): the other adapters' doTransform. */
+    * direction; FlowAdapter's and FlowUsageAdapter's connector ends. FeatureAdapter: its featuring type, value
+    * connector (TO DO, phase 2 step 5b: binding connectors), computed redefinitions forced, then TypeAdapter's
+    * (NamespaceAdapter's additional members, ElementAdapter's caches cleared; then the implicit general types
+    * computed and the unnecessary ones removed), then the owned cross feature's type featuring. Then the implicit
+    * featuring types of ExpressionAdapter, MultiplicityAdapter and a variant's UsageAdapter; ExpressionAdapter's
+    * result connector (TO DO, 5b); FeatureReferenceExpressionAdapter's reference connector (TO DO, 5b) and result
+    * subsetting, or InvocationExpressionAdapter's self result connector (TO DO, 5b) and result typing, and
+    * FeatureChainExpressionAdapter's target redefinition. TO DO (5b): connectors' context featuring types and end
+    * subsettings, the other adapters' doTransform. (A usage end that may vary in time is made constant.) */
   def doTransform(r: Resolver, g: Z): Unit = {
     if (Adapters.adapterIs(r, g, Cls.FlowEnd)) {
       addFlowEndSubsetting(r, g)
@@ -71,6 +73,8 @@ object Transform {
     }
     val isFeature = Adapters.adapterIs(r, g, Cls.Feature)
     if (isFeature) {
+      Featuring.computeFeaturingType(r, g)
+      // TO DO (phase 2 step 5b): computeValueConnector, with the binding connectors
       // forceComputeRedefinitions
       val s = Implied.state(r, g)
       Implied.setState(r, g, s(computeRedefinitions = s.addAllowed))
@@ -82,6 +86,19 @@ object Transform {
     if (Adapters.adapterIs(r, g, Cls.Type)) {
       Implied.computeImplicitGeneralTypes(r, g)
       removeUnnecessaryImplicitGeneralTypes(r, g)
+    }
+    if (isFeature) {
+      Featuring.addOwnedCrossFeatureTypeFeaturing(r, g)
+    }
+    // after the feature's: ExpressionAdapter's and MultiplicityAdapter's implicit featuring types, and a variant
+    // usage's (UsageAdapter)
+    if (Adapters.adapterIs(r, g, Cls.Expression) || Adapters.adapterIs(r, g, Cls.Multiplicity) ||
+      (Adapters.adapterIs(r, g, Cls.Usage) && Usages.isVariant(r, g))) {
+      Featuring.addImplicitFeaturingTypesIfNecessary(r, g)
+    }
+    // UsageAdapter: an end that may vary in time is constant
+    if (Adapters.adapterIs(r, g, Cls.Usage) && Derived.bool(r, g, Feat.Feature_isEnd) && Featuring.mayTimeVary(r, g)) {
+      r.md.setValue(g, Feat.Feature_isConstant, Value.Bool(T))
     }
     if (Adapters.adapterIs(r, g, Cls.FeatureReferenceExpression)) {
       addResultSubsetting(r, g)
@@ -246,7 +263,8 @@ object Transform {
   }
 
   /** clearCaches: TypeAdapter's inherited and non-private memberships, features redefined by the type and feature
-    * memberships; FeatureAdapter's stored effective names, types and all redefined features. */
+    * memberships; FeatureAdapter's stored effective names, types and all redefined features; UsageAdapter's
+    * mayTimeVary. */
   def clearCaches(r: Resolver, g: Z): Unit = {
     r.inheritedCache = r.inheritedCache -- ISZ(g)
     r.nonPrivateCache = r.nonPrivateCache -- ISZ(g)
@@ -256,6 +274,7 @@ object Transform {
     r.effectiveShortNames = r.effectiveShortNames -- ISZ(g)
     r.typesCache = r.typesCache -- ISZ(g)
     r.allRedefinedCache = r.allRedefinedCache -- ISZ(g)
+    r.mayTimeVaryCache = r.mayTimeVaryCache -- ISZ(g)
   }
 
   /** TypeAdapter.removeUnnecessaryImplicitGeneralTypes: implied redefinitions of features the type redefines
