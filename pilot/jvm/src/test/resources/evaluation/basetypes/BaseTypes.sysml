@@ -26,6 +26,8 @@ package BaseTypes {
 		#service port admin;
 	}
 	#cast part other;
+	// a usage keeps only base types that are features (FeatureAdapter.getBaseTypes): none from a definition
+	#sysdef part another;
 
 	alias apiAlias for Server::api;
 	alias adminAlias for server::admin;

@@ -441,6 +441,7 @@ class ResolveCompareTest extends TestSuite {
       for (e <- examples.getOrElse(k, Vector())) println(s"      $e")
     }
     if (evalErrors.nonEmpty) println(s"   evaluation errors: ${evalErrors.size} (${evalErrors.distinct.take(5).mkString("; ")})")
+    assert(evalErrors.isEmpty, s"${listing.name}: the evaluator could not do ${evalErrors.distinct.mkString("; ")}")
     println(f"   implied general types: $genElemsMatched of $genElems elements match ($genEntriesMatched of $genEntries of the pilot's entries); created elements: $createdElemsMatched of $createdElems match ($lazyChains feature chains computed on one side only, not compared)")
     for ((c, n) <- genByClass.toSeq.sortBy(-_._2).take(15)) {
       println(s"      $c: $n elements differ")
@@ -502,7 +503,7 @@ class ResolveCompareTest extends TestSuite {
 
   "the hand-written models' references resolve as in the pilot" in {
     // constructs the other sets do not exercise (pilot/jvm/src/test/resources/models)
-    for (d <- dumps if (d / "handwritten-resolved.txt").exists)
+    for (d <- dumps)
       compare(listing = d / "handwritten-resolved.txt",
         root = hamrDir / "sysml" / "pilot" / "jvm" / "src" / "test" / "resources" / "models", floor = 111, genFloor = 192,
         createdGenFloor = 149, featuringFloor = 260, bindingFloor = 37, createdRefFloor = 216)
@@ -510,10 +511,10 @@ class ResolveCompareTest extends TestSuite {
 
   "the evaluation models' references resolve as in the pilot" in {
     // package filters and semantic metadata (pilot/jvm/src/test/resources/evaluation)
-    for (d <- dumps if (d / "evaluation-resolved.txt").exists)
+    for (d <- dumps)
       compare(listing = d / "evaluation-resolved.txt",
-        root = hamrDir / "sysml" / "pilot" / "jvm" / "src" / "test" / "resources" / "evaluation", floor = 110,
-        genFloor = 207, createdGenFloor = 259, featuringFloor = 366, bindingFloor = 68, createdRefFloor = 278)
+        root = hamrDir / "sysml" / "pilot" / "jvm" / "src" / "test" / "resources" / "evaluation", floor = 143,
+        genFloor = 339, createdGenFloor = 447, featuringFloor = 625, bindingFloor = 117, createdRefFloor = 464)
   }
 
   "HAMR's front end models' references resolve as in the pilot" in {

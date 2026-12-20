@@ -39,6 +39,9 @@ package Filters {
 	package Nothing {
 		public import vehicle::**[false];
 	}
+	package Typo {
+		public import vehicle::**[@Safety and (as Safety).isMandatory.nope];
+	}
 
 	alias m1 for Mandatory::brakes;
 	alias m2 for Mandatory::airbag;
@@ -51,4 +54,5 @@ package Filters {
 	alias p1 for Parts::radio;
 	alias a1 for Arithmetic::radio;
 	alias z1 for Nothing::radio;
+	alias t1 for Typo::brakes;
 }

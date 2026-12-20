@@ -152,7 +152,9 @@ object Inheritance {
       out = importMemberships(r = r, imp = i, acc = out, excluded = excluded)
     }
     excluded.remove(ns)
-    if (Adapters.adapterIs(r, ns, Cls.Package)) {
+    // (with no filter conditions every member is kept: the pilot drops only a membership with no member element,
+    // which there is not; an unresolved one is the pilot's proxy)
+    if (Adapters.adapterIs(r, ns, Cls.Package) && Evaluation.filterConditionsOf(r, ns).nonEmpty) {
       out = for (m <- out if Evaluation.includeAsMember(r, ns, Derived.memberElement(r, m))) yield m
     }
     return out

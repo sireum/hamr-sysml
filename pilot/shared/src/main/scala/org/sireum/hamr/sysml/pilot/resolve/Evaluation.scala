@@ -114,8 +114,23 @@ object Evaluation {
     return newLiteral(r = r, c = Cls.LiteralRational, feature = Feat.LiteralRational_value, v = Some(Value.Real(x)))
   }
 
+  /** EvaluationUtil.booleanResult: a literal of the value (one true and one false literal per resolver: a literal's
+    * identity is not observed, and checking a filter for every member would otherwise create one each time). */
   def booleanResult(r: Resolver, b: B): Option[ISZ[Z]] = {
-    return Some(ISZ(literalBoolean(r, b)))
+    r.booleanLiterals.get(b) match {
+      case Some(g) => return Some(ISZ(g))
+      case _ =>
+    }
+    val g = literalBoolean(r, b)
+    r.booleanLiterals = r.booleanLiterals + b ~> g
+    return Some(ISZ(g))
+  }
+
+  /** Records what the evaluator could not do, once. */
+  def evalError(r: Resolver, msg: String): Unit = {
+    if (!ops.ISZOps(r.evalErrors).contains(msg)) {
+      r.evalErrors = r.evalErrors :+ msg
+    }
   }
 
   def integerResult(r: Resolver, n: Z): Option[ISZ[Z]] = {
@@ -317,7 +332,9 @@ object Evaluation {
 
   /** EvaluationUtil.createInvocationOf: a new invocation (held outside the model) with a result parameter, a
     * membership of the type, a specialization of it, and the arguments that are features bound to the type's
-    * parameters (instantiateArguments). */
+    * parameters (instantiateArguments: a new feature with a feature value of the argument, if an expression, else of
+    * a new feature reference to it; an expression already in the model is bound in Resolver.boundValues, not moved
+    * out of the model as the pilot does). */
   def createInvocationOf(r: Resolver, typ: Z, arguments: ISZ[Z]): Z = {
     val invocation = r.md.newElement(Cls.InvocationExpression, -1)
     // TypeUtil.addResultParameterTo
@@ -350,7 +367,9 @@ object Evaluation {
           r.md.insertChild(parent = fv, feature = Feat.Relationship_ownedRelatedElement, position = 0,
             child = valueExpr)
         } else {
-          r.md.setRefs(fv, Feat.Membership_memberElement, ISZ(Ref.Known(valueExpr)))
+          // the pilot moves an expression already in the model into the feature value (FeatureValue.setValue: an
+          // EMF containment), taking it out of the model; the port leaves it there and binds it
+          r.boundValues = r.boundValues + fv ~> valueExpr
         }
         appendRelationship(r, actual, fv)
         val red = r.md.newElement(Cls.Redefinition, -1)
@@ -528,7 +547,7 @@ object Evaluation {
       case Some(f0) =>
         val f = r.t.storedFeature(c, f0)
         if (f < 0) {
-          r.evalErrors = r.evalErrors :+ st"property $name of ${r.t.classes(c).name} is derived and not ported".render
+          evalError(r, st"property $name of ${r.t.classes(c).name} is derived and not ported".render)
           return None()
         }
         val info = r.t.features(f)
@@ -553,7 +572,9 @@ object Evaluation {
         }
         var out = ISZ[Z]()
         val values: ISZ[Value] = if (info.many) r.md.valuesOf(g, f) else r.md.value(g, f).toIS
+        // an unset single attribute gives its default (EMF's eGet)
         val vs: ISZ[Value] = if (values.isEmpty && info.kind == FeatureKind.Bool) ISZ(Value.Bool(Derived.bool(r, g, f)))
+          else if (values.isEmpty && !info.many) defaultValue(r, info.kind, info.typ, info.default)
           else values
         for (v <- vs) {
           val x = valueElement(r, info.typ, v)
@@ -564,8 +585,28 @@ object Evaluation {
         return Some(out)
       case _ =>
         val cn = r.t.classes(c).name
-        r.evalErrors = r.evalErrors :+ st"$cn has no stored property $name (a derived one is not ported)".render
+        evalError(r, st"$cn has no stored property $name (a derived one is not ported)".render)
         return None()
+    }
+  }
+
+  /** An attribute's default (ClassTable's, from the metamodel) as a value; none without one. */
+  def defaultValue(r: Resolver, kind: FeatureKind.Type, typ: Z, default: Option[String]): ISZ[Value] = {
+    val d: String = default match {
+      case Some(x) => x
+      case _ => return ISZ()
+    }
+    kind match {
+      case FeatureKind.Str => return ISZ(Value.Str(d))
+      case FeatureKind.Int =>
+        Z(d) match {
+          case Some(n) => return ISZ(Value.Int(n))
+          case _ => return ISZ()
+        }
+      case FeatureKind.Enum =>
+        val i = ops.ISZOps(r.t.enums(typ).literals).indexOf(d)
+        return if (i < r.t.enums(typ).literals.size) ISZ(Value.Enum(i)) else ISZ()
+      case _ => return ISZ()
     }
   }
 
@@ -658,8 +699,14 @@ object Evaluation {
   /** evaluateFeature: a library feature's value; for "self", the target feature of the type; a chained feature by
     * its chain; else, from the most specific context (the type's chaining features from the last, or the type),
     * a metadata feature's annotated elements (Metaobject::annotatedElement), a metaclass feature's property of that
-    * name, or the value of the context's feature that redefines it; else its own value; else the feature itself. */
+    * name, or the value of the context's feature that redefines it; else its own value; else the feature itself.
+    * An unresolved feature (-1) gives none. */
   def evaluateFeature(r: Resolver, feature: Z, typ: Z): ISZ[Z] = {
+    if (feature < 0) {
+      // an unresolved feature (the pilot evaluates its proxy, which is no type and has no value): nothing a
+      // condition or a base type can use
+      return ISZ()
+    }
     Featuring.qualifiedNameOf(r, feature) match {
       case Some(n) if n == piFeature => return ISZ(literalRational(r, EvalMath.pi))
       case _ =>
@@ -966,7 +1013,9 @@ object Evaluation {
   }
 
   /** ArithmeticFunction (and the comparisons): on two integers (Java ints), two numbers (as doubles), or two strings;
-    * unary + and - on one number; else the invocation itself (with one argument that is not a number, none). */
+    * unary + and - on one number. An operation the function does not define for its operands (unary * on a number,
+    * - on strings) gives None, as the pilot's undefined operations return null; one argument that is not a number
+    * gives none; other operands the invocation itself. */
   def arithmetic(r: Resolver, name: String, invocation: Z, target: Z): Option[ISZ[Z]] = {
     val unevaluated: Option[ISZ[Z]] = Some(ISZ(invocation))
     val x = argumentValue(r = r, invocation = invocation, i = 0, target = target)
@@ -977,11 +1026,11 @@ object Evaluation {
       if (kx == 3) {
         return if (name == "DataFunctions::'-'") integerResult(r, -intOf(r, x))
           else if (name == "DataFunctions::'+'") integerResult(r, intOf(r, x))
-          else unevaluated
+          else None()
       } else if (kx == 4) {
         return if (name == "DataFunctions::'-'") realResult(r, -realOf(r, x))
           else if (name == "DataFunctions::'+'") realResult(r, realOf(r, x))
-          else unevaluated
+          else None()
       }
       return Some(ISZ())
     }
@@ -1026,7 +1075,7 @@ object Evaluation {
       } else if (name == "DataFunctions::'>='") {
         return booleanResult(r, EvalMath.compare(a, b) >= 0)
       }
-      return unevaluated
+      return None()
     }
     return unevaluated
   }
@@ -1040,9 +1089,9 @@ object Evaluation {
     } else if (name == "DataFunctions::'*'") {
       return realResult(r, a * b)
     } else if (name == "DataFunctions::'/'") {
-      return if (b == 0.0d) Some(ISZ()) else realResult(r, a / b)
+      return if (b ~~ 0.0d) Some(ISZ()) else realResult(r, a / b)
     } else if (name == "DataFunctions::'%'") {
-      return if (b == 0.0d) Some(ISZ()) else realResult(r, a % b)
+      return if (b ~~ 0.0d) Some(ISZ()) else realResult(r, a % b)
     } else if (name == "DataFunctions::'**'" || name == "DataFunctions::'^'") {
       return realResult(r, EvalMath.pow(a, b))
     } else if (name == "DataFunctions::'<'") {
@@ -1242,13 +1291,17 @@ object Evaluation {
   /** getBaseTypes, by the adapter's override: MetadataFeatureAdapter's, none; TypeAdapter's (while not computing
     * them already: after each metadata feature's types are resolved, the values of its features that specialize
     * the library's baseType feature, evaluated with the metadata feature as target, each first result's metaclass
-    * reference if a type); ClassifierAdapter's, those (a feature by its types) that are classifiers. */
+    * reference if a type); FeatureAdapter's, those that are features; ClassifierAdapter's, those (a feature by its
+    * types) that are classifiers. */
   def baseTypes(r: Resolver, g: Z): ISZ[Z] = {
-    val a = Adapters.overriding(r, g, ISZ(Cls.Classifier, Cls.MetadataFeature))
+    val a = Adapters.overriding(r, g, ISZ(Cls.Classifier, Cls.MetadataFeature, Cls.Feature))
     if (a == Cls.MetadataFeature) {
       return ISZ()
     }
     val types = typeBaseTypes(r, g)
+    if (a == Cls.Feature) {
+      return for (t <- types if Derived.isA(r, t, Cls.Feature)) yield t
+    }
     if (a != Cls.Classifier) {
       return types
     }

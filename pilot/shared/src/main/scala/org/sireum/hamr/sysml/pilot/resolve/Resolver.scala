@@ -76,7 +76,8 @@ object Resolver {
       cycles = 0, transformed = HashSet.empty, linkDepth = 0, resolving = HashSet.empty, typesCache = HashMap.empty,
       allRedefinedCache = HashMap.empty, featuring = HashMap.empty, mayTimeVaryCache = HashMap.empty,
       bindings = HashMap.empty, computingTransitionLinks = HashSet.empty, metaclassFeatures = HashMap.empty,
-      baseTypesBlocked = HashSet.empty, evalErrors = ISZ())
+      baseTypesBlocked = HashSet.empty, evalErrors = ISZ(), boundValues = HashMap.empty,
+      booleanLiterals = HashMap.empty)
   }
 }
 
@@ -90,7 +91,9 @@ object Resolver {
   * featuring types, the types' implicit binding connectors (bindings: member ones, then feature ones), the
   * transitions computing their link connectors, the elements' metaclass features (ElementAdapter.metaclassFeature),
   * the types computing their base types (TypeAdapter.isGetBaseTypes, inverted), what the evaluator could not do
-  * (evalErrors: a property read by name that is not ported), and the elements transformed. */
+  * (evalErrors: a property read by name that is not ported, each once), the evaluator's feature values bound to an
+  * expression already in the model (boundValues: the pilot moves the expression into the feature value), its true and
+  * false literals (booleanLiterals: one each), and the elements transformed. */
 @record class Resolver(val md: Model,
                        val index: Option[LibraryIndex],
                        val refOwner: ISZ[Z],
@@ -120,7 +123,9 @@ object Resolver {
                        var computingTransitionLinks: HashSet[Z],
                        var metaclassFeatures: HashMap[Z, Z],
                        var baseTypesBlocked: HashSet[Z],
-                       var evalErrors: ISZ[String]) {
+                       var evalErrors: ISZ[String],
+                       var boundValues: HashMap[Z, Z],
+                       var booleanLiterals: HashMap[B, Z]) {
 
   @pure def t: ClassTable = {
     return Metamodel.table

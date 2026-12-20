@@ -119,10 +119,15 @@ object Expressions {
     return -1
   }
 
-  /** FeatureUtil.getValueExpressionFor: the value of the feature's valuation. */
+  /** FeatureUtil.getValueExpressionFor: the value of the feature's valuation (for a feature value the evaluator
+    * bound to an expression already in the model, that expression: Resolver.boundValues). */
   @pure def valueExpressionFor(r: Resolver, f: Z): Z = {
     val fv = valuationFor(r, f)
-    return if (fv < 0) -1 else Derived.ownedMemberElement(r, fv)
+    if (fv < 0) {
+      return -1
+    }
+    val owned = Derived.ownedMemberElement(r, fv)
+    return if (owned >= 0) owned else r.boundValues.get(fv).getOrElse(-1)
   }
 
   /** TypeUtil.getInputOf: the type's features that are input parameters of it. */

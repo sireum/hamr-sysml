@@ -1020,6 +1020,12 @@ build); aggregate counts are reported besides.
    same types while the library has one provider.
 6. **Expressions and evaluation** that resolution needs: an expression's result namespace, package filters
    and semantic metadata, the evaluator functions they use, and the derived properties filters read by name.
+   *Known differences:* the pilot binds an argument of an expression it evaluates (`collect`, `select`) by moving the
+   argument into a new feature value, which takes a literal of the model out of the model (a pilot bug); the port
+   binds it where it is. The port's evaluator keeps one true and one false literal per resolver rather than a new
+   one per result (nothing observes a literal's identity, and filters are checked for every member). A property read
+   by name is a stored one or `name`, `shortName`, `qualifiedName`; another is an evaluation error. An unresolved
+   name evaluates to nothing (the pilot evaluates its proxy, with the same outcome for filters and base types).
 7. **Order and speed:** the pilot's order (transform each resource, then resolve it); each order of the files
    matches the pilot run in that same order, and where the pilot's results depend on the order it is recorded
    here; speed and memory on the three sets.
