@@ -74,7 +74,8 @@ object Resolver {
       indexLoaded = indexLoaded, implied = HashMap.empty, qnIndex = None(), nonPrivateCache = HashMap.empty,
       inheritedCache = HashMap.empty, redefinedByTypeCache = HashMap.empty, featureMembershipCache = HashMap.empty,
       cycles = 0, transformed = HashSet.empty, linkDepth = 0, resolving = HashSet.empty, typesCache = HashMap.empty,
-      allRedefinedCache = HashMap.empty, featuring = HashMap.empty, mayTimeVaryCache = HashMap.empty)
+      allRedefinedCache = HashMap.empty, featuring = HashMap.empty, mayTimeVaryCache = HashMap.empty,
+      bindings = HashMap.empty, computingTransitionLinks = HashSet.empty)
   }
 }
 
@@ -85,7 +86,8 @@ object Resolver {
   * features (FeatureAdapter's cache); the nesting of resolutions and, past Xtext's limit, the references being
   * resolved (LazyLinkingResource's cyclic linking detection), with the cyclic resolutions met; the adapters'
   * caches and implied general types (and features' types and all redefined features), the features' implicit
-  * featuring types, and the elements transformed. */
+  * featuring types, the types' implicit binding connectors (bindings: member ones, then feature ones), the
+  * transitions computing their link connectors, and the elements transformed. */
 @record class Resolver(val md: Model,
                        val index: Option[LibraryIndex],
                        val refOwner: ISZ[Z],
@@ -110,7 +112,9 @@ object Resolver {
                        var typesCache: HashMap[Z, ISZ[Z]],
                        var allRedefinedCache: HashMap[Z, HashSet[Z]],
                        var featuring: HashMap[Z, ISZ[Z]],
-                       var mayTimeVaryCache: HashMap[Z, B]) {
+                       var mayTimeVaryCache: HashMap[Z, B],
+                       var bindings: HashMap[Z, (ISZ[Z], ISZ[Z])],
+                       var computingTransitionLinks: HashSet[Z]) {
 
   @pure def t: ClassTable = {
     return Metamodel.table
@@ -132,7 +136,7 @@ object Resolver {
     } else if (!indexLoaded) {
       return T // the empty index lists no namespace
     }
-    return LibraryIndex.canContainMember(index, md, ns, prefix, memberQn)
+    return LibraryIndex.canContainMember(idx0 = index, md = md, ns = ns, prefix = prefix, memberQnOpt = memberQn)
   }
 
   /** The elements g's reference feature refers to, each resolved when read (-1 for one that does not resolve). */

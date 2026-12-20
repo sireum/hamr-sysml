@@ -53,14 +53,18 @@ object Transform {
 
   /** doTransform, by the adapter. First, FlowEndAdapter's flow end subsetting, flow feature redefinition and
     * direction; FlowAdapter's and FlowUsageAdapter's connector ends. FeatureAdapter: its featuring type, value
-    * connector (TO DO, phase 2 step 5b: binding connectors), computed redefinitions forced, then TypeAdapter's
+    * connector (UsageAdapter's override: a subject parameter's), computed redefinitions forced, then TypeAdapter's
     * (NamespaceAdapter's additional members, ElementAdapter's caches cleared; then the implicit general types
-    * computed and the unnecessary ones removed), then the owned cross feature's type featuring. Then the implicit
-    * featuring types of ExpressionAdapter, MultiplicityAdapter and a variant's UsageAdapter; ExpressionAdapter's
-    * result connector (TO DO, 5b); FeatureReferenceExpressionAdapter's reference connector (TO DO, 5b) and result
-    * subsetting, or InvocationExpressionAdapter's self result connector (TO DO, 5b) and result typing, and
-    * FeatureChainExpressionAdapter's target redefinition. TO DO (5b): connectors' context featuring types and end
-    * subsettings, the other adapters' doTransform. (A usage end that may vary in time is made constant.) */
+    * computed and the unnecessary ones removed), then the owned cross feature's type featuring. Then, after the
+    * feature's: ExpressionAdapter's implicit featuring types and result connector; FeatureReferenceExpressionAdapter's
+    * reference connector and result subsetting, or InvocationExpressionAdapter's self result connector and result
+    * typing, then TriggerInvocationExpressionAdapter's receiver binding or FeatureChainExpressionAdapter's target
+    * redefinition; MultiplicityAdapter's implicit featuring types; UsageAdapter's (a variant's implicit featuring
+    * types; an end that may vary in time is made constant), then CalculationUsageAdapter's and
+    * ConstraintUsageAdapter's result connector, ConnectionUsageAdapter's context featuring type and end subsetting,
+    * ForLoopActionUsageAdapter's loop variable; ConnectorAdapter's context featuring type and end subsetting. After
+    * the type's: FunctionAdapter's, CalculationDefinitionAdapter's and ConstraintDefinitionAdapter's result
+    * connector. */
   def doTransform(r: Resolver, g: Z): Unit = {
     if (Adapters.adapterIs(r, g, Cls.FlowEnd)) {
       addFlowEndSubsetting(r, g)
@@ -74,7 +78,7 @@ object Transform {
     val isFeature = Adapters.adapterIs(r, g, Cls.Feature)
     if (isFeature) {
       Featuring.computeFeaturingType(r, g)
-      // TO DO (phase 2 step 5b): computeValueConnector, with the binding connectors
+      Connectors.computeValueConnector(r, g)
       // forceComputeRedefinitions
       val s = Implied.state(r, g)
       Implied.setState(r, g, s(computeRedefinitions = s.addAllowed))
@@ -90,24 +94,55 @@ object Transform {
     if (isFeature) {
       Featuring.addOwnedCrossFeatureTypeFeaturing(r, g)
     }
-    // after the feature's: ExpressionAdapter's and MultiplicityAdapter's implicit featuring types, and a variant
-    // usage's (UsageAdapter)
-    if (Adapters.adapterIs(r, g, Cls.Expression) || Adapters.adapterIs(r, g, Cls.Multiplicity) ||
-      (Adapters.adapterIs(r, g, Cls.Usage) && Usages.isVariant(r, g))) {
+    // after the feature's
+    if (Adapters.adapterIs(r, g, Cls.Expression)) {
+      Featuring.addImplicitFeaturingTypesIfNecessary(r, g)
+      Connectors.createResultConnector(r, g, Inheritance.resultParameterOf(r, g))
+      if (Adapters.adapterIs(r, g, Cls.FeatureReferenceExpression)) {
+        Connectors.addReferenceConnector(r, g)
+        addResultSubsetting(r, g)
+      }
+      if (Adapters.adapterIs(r, g, Cls.InvocationExpression)) {
+        Connectors.createSelfResultConnector(r, g)
+        addResultTyping(r, g)
+        if (Adapters.adapterIs(r, g, Cls.TriggerInvocationExpression)) {
+          Connectors.addReceiverBinding(r, g)
+        }
+        if (Adapters.adapterIs(r, g, Cls.FeatureChainExpression)) {
+          addTargetRedefinition(r, g)
+        }
+      }
+    }
+    if (Adapters.adapterIs(r, g, Cls.Multiplicity)) {
       Featuring.addImplicitFeaturingTypesIfNecessary(r, g)
     }
-    // UsageAdapter: an end that may vary in time is constant
-    if (Adapters.adapterIs(r, g, Cls.Usage) && Derived.bool(r, g, Feat.Feature_isEnd) && Featuring.mayTimeVary(r, g)) {
-      r.md.setValue(g, Feat.Feature_isConstant, Value.Bool(T))
+    if (Adapters.adapterIs(r, g, Cls.Usage)) {
+      if (Usages.isVariant(r, g)) {
+        Featuring.addImplicitFeaturingTypesIfNecessary(r, g)
+      }
+      // an end that may vary in time is constant
+      if (Derived.bool(r, g, Feat.Feature_isEnd) && Featuring.mayTimeVary(r, g)) {
+        r.md.setValue(g, Feat.Feature_isConstant, Value.Bool(T))
+      }
+      if (Adapters.adapterIs(r, g, Cls.CalculationUsage) || Adapters.adapterIs(r, g, Cls.ConstraintUsage)) {
+        Connectors.createResultConnector(r, g, Inheritance.resultParameterOf(r, g))
+      }
+      if (Adapters.adapterIs(r, g, Cls.ConnectionUsage)) {
+        Connectors.addContextFeaturingType(r, g)
+        Connectors.addEndSubsetting(r, g)
+      }
+      if (Adapters.adapterIs(r, g, Cls.ForLoopActionUsage)) {
+        Connectors.transformLoopVariable(r, g)
+      }
     }
-    if (Adapters.adapterIs(r, g, Cls.FeatureReferenceExpression)) {
-      addResultSubsetting(r, g)
+    if (Adapters.adapterIs(r, g, Cls.Connector)) {
+      Connectors.addContextFeaturingType(r, g)
+      Connectors.addEndSubsetting(r, g)
     }
-    if (Adapters.adapterIs(r, g, Cls.InvocationExpression)) {
-      addResultTyping(r, g)
-    }
-    if (Adapters.adapterIs(r, g, Cls.FeatureChainExpression)) {
-      addTargetRedefinition(r, g)
+    // after the type's
+    if (Adapters.adapterIs(r, g, Cls.Function) || Adapters.adapterIs(r, g, Cls.CalculationDefinition) ||
+      Adapters.adapterIs(r, g, Cls.ConstraintDefinition)) {
+      Connectors.createResultConnector(r, g, Inheritance.resultParameterOf(r, g))
     }
   }
 

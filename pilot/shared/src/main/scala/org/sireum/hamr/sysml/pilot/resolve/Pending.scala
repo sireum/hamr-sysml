@@ -121,12 +121,13 @@ object Transformations {
 
   /** NamespaceUtil.addAdditionalMembersTo (addAdditionalMembers, by the adapter's override):
     * ConstructorExpressionAdapter's result typing; TransitionUsageAdapter's source (computeSource), then its link
-    * connectors (TO DO, phase 2 step 5b: computeTransitionLinkConnectors, with the binding connectors). */
+    * connectors (computeTransitionLinkConnectors). */
   def addAdditionalMembersTo(r: Resolver, ns: Z): Unit = {
     if (Adapters.adapterIs(r, ns, Cls.ConstructorExpression)) {
       constructorAddResultTyping(r, ns)
     } else if (Adapters.adapterIs(r, ns, Cls.TransitionUsage)) {
       computeTransitionSource(r, ns)
+      Connectors.computeTransitionLinkConnectors(r, ns)
     }
   }
 

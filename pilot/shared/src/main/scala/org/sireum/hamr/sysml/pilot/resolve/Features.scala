@@ -28,6 +28,7 @@
 package org.sireum.hamr.sysml.pilot.resolve
 
 import org.sireum._
+import org.sireum.hamr.sysml.kerml.model.Ref
 import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat}
 
 object Features {
@@ -143,9 +144,9 @@ object Features {
 
   /** FeatureAdapter.addCrossingSpecialization: an end with an owned cross feature, and no cross subsetting owned or
     * implied, cross-subsets the chain of the other end (of two) and the cross feature; with other than two ends,
-    * the chain of a new feature (owned by the chain's first feature chaining) and the cross feature. TO DO (phase 2
-    * step 5b): that new feature's featuring by the owning type and typing by the cross feature's featuring types,
-    * and the cross feature's type featuring (FeatureUtil.addOwnedCrossFeatureTypeFeaturingTo). */
+    * the chain of a new feature (featured by the owning type, owned by the chain's first feature chaining) and the
+    * cross feature, after which the cross feature gets its type featuring and the new feature is typed by the cross
+    * feature's featuring types. */
   def addCrossingSpecialization(r: Resolver, g: Z): Unit = {
     val ownedCrossFeature = ownedCrossFeatureOf(r, g)
     if (ownedCrossFeature < 0 || ownedCrossSubsetting(r, g) >= 0 ||
@@ -163,11 +164,20 @@ object Features {
         general = Usages.chainFeatures(r, ISZ(otherEnd, ownedCrossFeature)))
     } else {
       val firstFeature = r.md.newElement(Cls.Feature, -1)
+      Featuring.addFeaturingTypes(r, firstFeature, ISZ(owningType))
       val chain = Usages.chainFeatures(r, ISZ(firstFeature, ownedCrossFeature))
       val firstChaining = Derived.ownedFeatureChainings(r, chain)(0)
       r.md.insertChild(parent = firstChaining, feature = Feat.Relationship_ownedRelatedElement, position = 0,
         child = firstFeature)
       Implied.addImplicitGeneralType(r = r, g = g, kind = Cls.CrossSubsetting, general = chain)
+      Featuring.addOwnedCrossFeatureTypeFeaturing(r, ownedCrossFeature)
+      for (t <- Featuring.featuringTypesOf(r, ownedCrossFeature)) {
+        val typing = r.md.newElement(Cls.FeatureTyping, -1)
+        r.md.setRefs(typing, Feat.FeatureTyping_typedFeature, ISZ(Ref.Known(firstFeature)))
+        r.md.setRefs(typing, Feat.FeatureTyping_type, if (t >= 0) ISZ(Ref.Known(t)) else ISZ())
+        r.md.insertChild(parent = firstFeature, feature = Feat.Element_ownedRelationship,
+          position = r.md.childrenOf(firstFeature, Feat.Element_ownedRelationship).size, child = typing)
+      }
     }
   }
 }
