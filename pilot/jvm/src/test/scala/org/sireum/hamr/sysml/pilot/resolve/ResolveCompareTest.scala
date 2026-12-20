@@ -497,6 +497,14 @@ class ResolveCompareTest extends TestSuite {
         createdGenFloor = 6268, featuringFloor = 13407, bindingFloor = 1585, createdRefFloor = 14976)
   }
 
+  "the hand-written models' references resolve as in the pilot" in {
+    // constructs the other sets do not exercise (pilot/jvm/src/test/resources/models)
+    for (d <- dumps if (d / "handwritten-resolved.txt").exists)
+      compare(listing = d / "handwritten-resolved.txt",
+        root = hamrDir / "sysml" / "pilot" / "jvm" / "src" / "test" / "resources" / "models", floor = 111, genFloor = 192,
+        createdGenFloor = 149, featuringFloor = 260, bindingFloor = 37, createdRefFloor = 216)
+  }
+
   "HAMR's front end models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "frontend-resolved.txt").exists)
       compare(listing = d / "frontend-resolved.txt",
