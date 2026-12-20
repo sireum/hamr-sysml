@@ -23,7 +23,9 @@
  * and the namingFeature delegates of Feature, Usage, ReferenceUsage, ConstraintUsage,
  * PerformActionUsage, ExhibitStateUsage, IncludeUseCaseUsage and RenderingUsage), the setting delegates they read
  * (PerformActionUsage_performedAction, ExhibitStateUsage_exhibitedState, IncludeUseCaseUsage_useCaseIncluded,
- * ConjugatedPortDefinition_originalPortDefinition, Feature_ownedReferenceSubsetting, Feature_featureTarget), and
+ * ConjugatedPortDefinition_originalPortDefinition, Feature_ownedReferenceSubsetting, Feature_featureTarget,
+ * AcceptActionUsage_payloadParameter, and the invocation delegates ActionUsage_inputParameter(s) and
+ * TransitionUsage_triggerPayloadParameter), and
  * FeatureUtil.computeEffectiveName, computeEffectiveShortName, getEffectiveReferencedFeatureOf, getBasicFeatureOf,
  * FeatureAdapter.getReferencedFeature and UsageUtil.getOwningVariantMembershipFor, each (c) Model Driven Solutions,
  * Inc. Changed: an operation's delegate is chosen by a function over the class (the implementation classes'
@@ -32,7 +34,7 @@
 package org.sireum.hamr.sysml.pilot.resolve
 
 import org.sireum._
-import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat}
+import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat, FeatureDirectionKind}
 
 object Naming {
 
@@ -141,8 +143,24 @@ object Naming {
       val a = effectiveReferencedFeatureOf(r, f, Cls.ActionUsage)
       return if (a != f) a else usageNamingFeature(r, f)
     } else if (c == Cls.ReferenceUsage) {
-      // a transition's payload parameter takes its trigger's payload parameter's declared name when its implicit
-      // general types are computed (ReferenceUsageAdapter.addDefaultGeneralType)
+      // ReferenceUsage_namingFeature: a transition's second input parameter (TransitionUsage.inputParameter(2): of its
+      // owned features that are in or inout) is named by the trigger's payload parameter
+      // (TransitionUsage.triggerPayloadParameter: the first trigger action's AcceptActionUsage.payloadParameter, its
+      // first parameter if a reference usage); none without a trigger action
+      val typ = Derived.owningType(r, f)
+      if (Derived.isA(r, typ, Cls.TransitionUsage)) {
+        val inputs: ISZ[Z] = for (x <- Inheritance.ownedFeatures(r, typ)
+                                  if Expressions.direction(r, x) == FeatureDirectionKind.IN ||
+                                    Expressions.direction(r, x) == FeatureDirectionKind.INOUT) yield x
+        if (inputs.size >= 2 && inputs(1) == f) {
+          val triggers = Usages.triggerActions(r, typ)
+          if (triggers.isEmpty) {
+            return -1
+          }
+          val parameters = Inheritance.directedFeatureOf(r, triggers(0))
+          return if (parameters.nonEmpty && Derived.isA(r, parameters(0), Cls.ReferenceUsage)) parameters(0) else -1
+        }
+      }
       return usageNamingFeature(r, f)
     } else if (c == Cls.Usage) {
       return usageNamingFeature(r, f)
