@@ -69,7 +69,7 @@ object Resolver {
       features = features ++ featureIS
     }
     return Resolver(md = md, index = index, refOwner = owners, refFeature = features,
-      links = MSZ.create(owners.size, Unresolved), visited = HashSet.empty, cycled = HashSet.empty,
+      links = MSZ.create(owners.size, Unresolved), failedAt = MSZ.create(owners.size, 0), visited = HashSet.empty, cycled = HashSet.empty,
       exports = MSZ.create(md.files.size, None()), effectiveNames = HashMap.empty, effectiveShortNames = HashMap.empty,
       indexLoaded = indexLoaded, implied = HashMap.empty, qnIndex = None(), nonPrivateCache = HashMap.empty,
       inheritedCache = HashMap.empty, redefinedByTypeCache = HashMap.empty, featureMembershipCache = HashMap.empty,
@@ -82,7 +82,8 @@ object Resolver {
 }
 
 /** Resolution of a set of loaded files: each written reference's link state (links, by reference number:
-  * Unresolved, Failed, Resolving, or the element it resolved to), the scope provider's set of visited elements
+  * Unresolved, Failed, Resolving, or the element it resolved to) and, for a failed one, the count of its file's
+  * changes when it failed (failedAt: md.changes), the scope provider's set of visited elements
   * (KerMLScopeProvider.visited: memberships, imports, specializations and the like skipped while they are being
   * resolved), each file's exported top-level names, and the features' effective names computed from their naming
   * features (FeatureAdapter's cache); the nesting of resolutions and, past Xtext's limit, the references being
@@ -99,6 +100,7 @@ object Resolver {
                        val refOwner: ISZ[Z],
                        val refFeature: ISZ[Z],
                        val links: MSZ[Z],
+                       val failedAt: MSZ[Z],
                        var visited: HashSet[Z],
                        var cycled: HashSet[Z],
                        val exports: MSZ[Option[HashMap[String, ISZ[Z]]]],
@@ -201,7 +203,9 @@ object Resolver {
   }
 
   /** The target of reference n, resolving it if it is not yet (LazyLinkingResource.getEObject): -1 if it does not
-    * resolve. A failed reference is not tried again until its file's failures are cleared. A reference read again
+    * resolve. A failed reference is not tried again until its file's failures are cleared: by the file's
+    * validation (resolveFile), or by any change to the file's contents since it failed (md.changes: the pilot keeps
+    * a resource's unresolvable proxies in its cache, which a change evicts). A reference read again
     * while it is being resolved is resolved again, inside the first resolution: Xtext checks for cyclic linking only
     * past 100 nested resolutions, and below that the scope provider's visited elements end the recursion. Past
     * them, a reference met again is a cyclic resolution: Xtext then throws, unwinding every search back to that
@@ -215,7 +219,7 @@ object Resolver {
     if (s >= 0) {
       return s
     }
-    if (s == Resolver.Failed) {
+    if (s == Resolver.Failed && failedAt(n) == md.changes(md.refFileOf(n))) {
       return -1
     }
     val spelling: String = md.ref(n) match {
@@ -244,18 +248,24 @@ object Resolver {
     linkDepth = linkDepth - 1
     if (cycled.contains(n)) {
       cycled = cycled - n
-      links(n) = Resolver.Failed
+      fail(n)
       return -1
     }
     // the linked object must be of the reference's type
     if (target < 0 || !t.isSubclass(md.classOf(target), t.features(refFeature(n)).typ)) {
       if (links(n) < 0) {
-        links(n) = Resolver.Failed
+        fail(n)
       }
       return -1
     }
     links(n) = target
     return target
+  }
+
+  /** Records reference n as failed, at its file's current count of changes. */
+  def fail(n: Z): Unit = {
+    links(n) = Resolver.Failed
+    failedAt(n) = md.changes(md.refFileOf(n))
   }
 
   /** KerMLResourceValidator.resolveProxies for file k: its failed references cleared (clearUnresolvableURIFragments),

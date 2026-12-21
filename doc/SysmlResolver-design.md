@@ -352,8 +352,12 @@ While some reference is being resolved, part of the model is skipped, so a resul
 one found later. The pilot does not correct this in general, and neither does the port:
 
 - a resolved link stays resolved; a failed one is recorded as failed until the validator clears the
-  failures after transforming a resource (`KerMLResourceValidator`); adapter caches are cleared by their own
-  rules. The port keeps the same link states and the same invalidations;
+  failures after transforming a resource (`KerMLResourceValidator`), or until the resource's contents change:
+  Xtext keeps a resource's unresolvable proxies in its cache (`OnChangeEvictingCache`), which any change to an
+  element in the resource evicts (a child added, a value or reference set to something else; not a proxy
+  resolving). Adapter caches are cleared by their own rules. The port keeps the same link states and the same
+  invalidations (`Model.changes` counts each file's changes; `Resolver.link` tries a failed link again once its
+  file has changed since it failed);
 - the order of work follows the pilot: transform a resource, clear the failed links, then resolve every
   reference;
 - tests resolve the same files in different orders and compare each with the pilot run in the same order;
@@ -1029,6 +1033,43 @@ build); aggregate counts are reported besides.
 7. **Order and speed:** the pilot's order (transform each resource, then resolve it); each order of the files
    matches the pilot run in that same order, and where the pilot's results depend on the order it is recorded
    here; speed and memory on the three sets.
+
+   **Orders (2026-12-20).** PilotResolve lists every set with its files loaded and resolved in reverse and in a
+   shuffled order (`-Dload`, `-Dresolve`); `ResolveOrderTest` resolves the same sets in the same orders and
+   compares, as `ResolveCompareTest` does for sorted order. The port matches in every order as in sorted order
+   (the same 43 implied-type and 8 featuring-type differences in the SysML and front-end sets, all involving
+   unresolved names). The pilot's results depend on the order in two ways:
+   - which lazily computed caches exist when it is listed: a feature chain's default `Base::things` subsetting
+     and some created elements' implicit featuring types (a few dozen entries per set; no other result changes).
+     The port follows the pilot here, so the floors differ slightly by order;
+   - which failed links are tried again. Xtext keeps a resource's unresolvable proxies in the resource's cache,
+     which any change to the resource's contents evicts. A link that failed while another file was being
+     resolved is thus tried again once its own file changes, which its own transformation can do before or after
+     the link is needed. In `AHFNorwayTopics.sysml` (the pilot's Arrowhead example), `:>> address` keeps an
+     implied `Base::things` subsetting in sorted order and not in reverse order. The port now counts each file's
+     changes (`Model.changes`) and tries a failed link again once its file has changed (`Resolver.link`); before,
+     it matched only in sorted order. Recorded as a pilot issue (results depend on the validation order).
+
+   **Speed and memory (2026-12-20, one run each on an otherwise idle machine; JVM, -Xmx8g).** The pilot's
+   transform-and-resolve time per set (PilotResolve, summed over the set's model directories) and the most heap
+   in use after a set (after a GC); the port's resolve time (`Resolver.create` and `resolveFile`, as
+   ResolveCompareTest times it with KERML_RESOLVE_BENCH=1):
+
+   | Set | pilot | port | pilot heap |
+   |---|---|---|---|
+   | library | 4.4 s | 36.1 s | 222 MiB |
+   | KerML examples | 1.0 s | 3.7 s | 154 MiB |
+   | SysML examples | 8.0 s | 40.0 s | 166 MiB |
+   | HAMR code generator models | 6.1 s | 24.2 s | 159 MiB |
+   | HAMR front end models | 9.2 s | 52.9 s | 173 MiB |
+
+   The port is 4 to 8 times slower. A CPU profile of the library (async-profiler) puts 45% of the port's time in
+   Slang's immutable `HashMap` and `HashSet`, whose `+` copies the bucket array: inserting one entry into a
+   large map costs as much as the map, so a map filled one entry at a time costs quadratic time. The largest
+   are the implied general types (`Resolver.implied`), the model's edits (`Model.childEdits`, `refEdits`),
+   `transformed` and `featuring`. Next: keep such per-element state in arrays indexed by element (growing as
+   elements are created), then profile again. The port's heap (ResolveCompareTest's measurement) includes the
+   test's parsed listing, so it is not yet compared with the pilot's.
 
 **The library, resolved once.** Reusing a resolved library across models (D4, D11) needs a contract: an
 immutable baseline (the library's files, links and caches as resolved on its own) and resolver-local state for

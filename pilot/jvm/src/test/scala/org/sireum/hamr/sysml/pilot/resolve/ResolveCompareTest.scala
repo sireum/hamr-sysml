@@ -11,11 +11,11 @@ import scala.jdk.CollectionConverters._
 
 /** Compares what each reference resolves to with what the pilot resolves it to, as PilotResolve (in the archive's
   * layout folder) lists it: each set of files loaded in the pilot's order (its O lines), its listed files resolved
-  * in order, and each reference of their elements compared (by element, feature and index), as are each element's
-  * implied general types (its G lines). Runs only when KERML_PILOT_DUMPS names a folder with the <name>-resolved.txt
-  * listings. Until phase 2 is done it reports how many match, by kind of reference and by class, and fails if fewer
-  * match than the floors given for the set. */
-class ResolveCompareTest extends TestSuite {
+  * in order (its F lines), and each reference of their elements compared (by element, feature and index), as are
+  * each element's implied general types (its G lines) and the rest compare describes. Runs only when
+  * KERML_PILOT_DUMPS names a folder with the listings. Until phase 2 is done it reports how many match, by kind of
+  * reference and by class, and fails if fewer match than the floors given for the set. */
+trait ResolveComparison { this: TestSuite =>
 
   val t: ClassTable = Metamodel.table
 
@@ -164,13 +164,22 @@ class ResolveCompareTest extends TestSuite {
     // the pilot's index provider is one per process: loaded in the first set, it stays for the next ones
     var indexLoaded: B = F
     val t0 = System.nanoTime()
+    // time spent loading (parse, build, post-process) and resolving (Resolver.create and resolveFile), and with
+    // KERML_RESOLVE_BENCH set, the most heap in use after a set is resolved (after a GC, with the set alive)
+    var loadNs = 0L
+    var resolveNs = 0L
+    var maxHeap = 0L
+    val bench = System.getenv("KERML_RESOLVE_BENCH") != null
     for (set <- sets) {
+      val tl = System.nanoTime()
       // the set's files, in the pilot's order
       val inputs = set.order.map { l =>
         val p = pathOf(root, l)
         Loader.Input(p.toUri, p.read, p.ext == String("sysml")) // the URI decides whether the library index applies
       }
       val loaded = Loader.loadAll(cache, ISZ(inputs: _*), Z(Runtime.getRuntime.availableProcessors))
+      val tr = System.nanoTime()
+      loadNs += tr - tl
       val ok = set.order.indices.filter(i => loaded(i).fileOpt.nonEmpty)
       missingFiles += set.order.size - ok.size
       val r = Resolver.create(Model.create(ISZ(ok.map(i => loaded(i).fileOpt.get): _*),
@@ -178,6 +187,13 @@ class ResolveCompareTest extends TestSuite {
       val labels = ok.map(set.order(_))
       val fileOf = labels.zipWithIndex.toMap
       for ((f, _) <- set.files if fileOf.contains(f)) r.resolveFile(fileOf(f))
+      resolveNs += System.nanoTime() - tr
+      if (bench) {
+        System.gc()
+        val rt = Runtime.getRuntime
+        maxHeap = scala.math.max(maxHeap, rt.totalMemory - rt.freeMemory)
+        assert(r.md.loaded >= 0) // keeps the resolver alive through the measurement
+      }
       indexLoaded = r.indexLoaded
       cycles += r.cycles.toInt
       evalErrors ++= r.evalErrors.elements.map(_.value)
@@ -200,7 +216,7 @@ class ResolveCompareTest extends TestSuite {
         if (fileOf.contains(f)) {
           val g = md.fileStart(fileOf(f)) + i.toInt
           val c = md.classOf(g)
-          println(s"   DEBUG $item ${t.classes(c).name}")
+          println(s"   DEBUG $item ${t.classes(c).name} (id $g)")
           for (((feature, index), target) <- set.files.toMap.getOrElse(f, Predef.Map[Int, Refs]()).getOrElse(i.toInt, Predef.Map())) {
             val fid = t.featureId(c, String(feature)).get
             val ns = md.refNumbers(g, fid)
@@ -434,7 +450,8 @@ class ResolveCompareTest extends TestSuite {
         }
       }
     }
-    println(f"${listing.name}: ${sets.size} sets, $total references, $matched match (${100.0 * matched / scala.math.max(total, 1)}%.1f%%); $missingFiles files HAMR does not load; $cycles cyclic resolutions; ${(System.nanoTime() - t0) / 1e9}%.1f s")
+    println(f"${listing.name}: ${sets.size} sets, $total references, $matched match (${100.0 * matched / scala.math.max(total, 1)}%.1f%%); $missingFiles files HAMR does not load; $cycles cyclic resolutions; ${(System.nanoTime() - t0) / 1e9}%.1f s (load ${loadNs / 1e9}%.1f s, resolve ${resolveNs / 1e9}%.1f s)")
+    if (bench) println(f"   most heap in use after a set is resolved: ${maxHeap / 1048576.0}%.0f MiB")
     for ((k, (m, n)) <- kinds.toSeq.sortBy { case (_, (m, n)) => -(n - m) }.take(25) if n > m) {
       val split = whys.filter(_._1._1 == k).map { case ((_, w), c) => s"$c $w" }.toSeq.sorted.mkString(", ")
       println(f"   $k: $m of $n ($split)")
@@ -475,6 +492,11 @@ class ResolveCompareTest extends TestSuite {
     if (r.isEmpty) println("skipped: KERML_PILOT_DUMPS is not set")
     r
   }
+}
+
+/** The pilot's listings of its files in sorted order (<name>-resolved.txt), compared with the port's resolution in
+  * the same order (ResolveComparison). */
+class ResolveCompareTest extends TestSuite with ResolveComparison {
 
   "the standard library's references resolve as in the pilot" in {
     for (d <- dumps) compare(listing = d / "library-resolved.txt", root = pilotDir / "sysml.library",

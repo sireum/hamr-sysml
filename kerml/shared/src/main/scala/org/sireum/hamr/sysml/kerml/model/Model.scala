@@ -29,7 +29,8 @@ object Model {
       edited = Buffer(MSZ.create(total, F), total),
       childEdits = HashMap.empty,
       valueEdits = HashMap.empty,
-      refEdits = HashMap.empty)
+      refEdits = HashMap.empty,
+      changes = MSZ.create(files.size, 0))
   }
 }
 
@@ -40,6 +41,12 @@ object Model {
   * model, as the pilot's adapters hold implied elements). Changes to elements (a child inserted, a value set or
   * cleared, the references of a feature set) are kept here, beside the files, which never change; every accessor reads through
   * them. edited(g) says whether g has any change, so that an unchanged element costs no lookup.
+  *
+  * changes(k) counts the changes to file k's contents: a child added to an element in the file, or a value or the
+  * references of a feature of one set to something else. An element is in a file once it is contained in one of
+  * its loaded elements (a created element held outside the model, or not yet added, is in none). This is what
+  * Xtext's resource cache (OnChangeEvictingCache) watches: any such change evicts the cache, and with it the
+  * resource's unresolvable proxies; setting an equal value (EMF's touch) does not.
   *
   * A reference written in a file is identified by its reference number: refStart(k) plus its index in file k's
   * refs. A reference set by a change has none. A Ref.Known read through the model has an element number, not a
@@ -56,7 +63,8 @@ object Model {
                     val edited: Buffer[B],
                     var childEdits: HashMap[Z, ISZ[Z]],
                     var valueEdits: HashMap[Z, ISZ[(Z, Option[Value])]],
-                    var refEdits: HashMap[Z, ISZ[(Z, ISZ[Ref])]]) {
+                    var refEdits: HashMap[Z, ISZ[(Z, ISZ[Ref])]],
+                    val changes: MSZ[Z]) {
 
   @pure def size: Z = {
     return loaded + newCls.size
@@ -220,6 +228,12 @@ object Model {
 
   /** The reference with a reference number, as written (a Ref.Known with an element number). */
   @pure def ref(n: Z): Ref = {
+    val k = refFileOf(n)
+    return global(files(k).refs(n - refStart(k)), fileStart(k))
+  }
+
+  /** The file whose elements hold the reference with a reference number (by binary search). */
+  @pure def refFileOf(n: Z): Z = {
     var lo: Z = 0
     var hi: Z = files.size - 1
     while (lo < hi) {
@@ -230,7 +244,27 @@ object Model {
         hi = mid - 1
       }
     }
-    return global(files(lo).refs(n - refStart(lo)), fileStart(lo))
+    return lo
+  }
+
+  /** Whether g is in a file: loaded, or created and contained, through created elements, in a loaded one. */
+  @pure def isInFile(g: Z): B = {
+    var e = g
+    while (e >= loaded) {
+      e = newContainer.data(e - loaded)
+      if (e < 0) {
+        return F
+      }
+    }
+    return T
+  }
+
+  /** Counts a change to g (changes) if g is in a file. */
+  def changed(g: Z): Unit = {
+    if (isInFile(g)) {
+      val k = fileOf(g)
+      changes(k) = changes(k) + 1
+    }
   }
 
   @pure def global(r: Ref, start: Z): Ref = {
@@ -296,6 +330,7 @@ object Model {
     }
     childEdits = childEdits + parent ~> r
     edited.data(parent) = T
+    changed(parent)
   }
 
   /** Sets the file of a created element and of the created elements in it. */
@@ -316,7 +351,11 @@ object Model {
     editValue(g, feature, None())
   }
 
+  /** Sets or clears g's value for a feature; a change (changes) unless the value is the same. */
   def editValue(g: Z, feature: Z, v: Option[Value]): Unit = {
+    if (value(g, feature) != v) {
+      changed(g)
+    }
     val old: ISZ[(Z, Option[Value])] = valueEdits.get(g) match {
       case Some(vs) => for (x <- vs if x._1 != feature) yield x
       case _ => ISZ()
@@ -325,8 +364,12 @@ object Model {
     edited.data(g) = T
   }
 
-  /** Sets g's references for a feature (Ref.Known with element numbers). */
+  /** Sets g's references for a feature (Ref.Known with element numbers); a change (changes) unless they are the
+    * same. */
   def setRefs(g: Z, feature: Z, rs: ISZ[Ref]): Unit = {
+    if (refsOf(g, feature) != rs) {
+      changed(g)
+    }
     val old: ISZ[(Z, ISZ[Ref])] = refEdits.get(g) match {
       case Some(x) => for (y <- x if y._1 != feature) yield y
       case _ => ISZ()
