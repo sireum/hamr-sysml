@@ -42,13 +42,35 @@ import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat, TransitionFeatureKind, 
 
 object Inheritance {
 
-  /** Appends the elements of xs not in acc (a unique EList's addAll). */
-  @pure def addAllUnique(acc: ISZ[Z], xs: ISZ[Z]): ISZ[Z] = {
-    var r = acc
-    for (x <- xs if !ops.ISZOps(r).contains(x)) {
-      r = r :+ x
+  /** Appends the elements of xs not in acc (a unique EList's addAll); large lists are checked with the resolver's
+    * scratch set, small ones (or with a negative number, a proxy) by search. */
+  def addAllUnique(r: Resolver, acc: ISZ[Z], xs: ISZ[Z]): ISZ[Z] = {
+    if (acc.size * xs.size <= 64 || ops.ISZOps(acc).exists((x: Z) => x < 0) || ops.ISZOps(xs).exists((x: Z) => x < 0)) {
+      var out = acc
+      for (x <- xs if !ops.ISZOps(out).contains(x)) {
+        out = out :+ x
+      }
+      return out
     }
-    return r
+    // in the scratch set: acc and the elements of xs added; left empty
+    val keep = MSZ.create(xs.size, F)
+    for (a <- acc) {
+      r.scratch.add(a)
+    }
+    for (i <- xs.indices) {
+      if (!r.scratch.contains(xs(i))) {
+        r.scratch.add(xs(i))
+        keep(i) = T
+      }
+    }
+    for (a <- acc) {
+      r.scratch.remove(a)
+    }
+    for (x <- xs) {
+      r.scratch.remove(x)
+    }
+    val added: ISZ[Z] = for (i <- xs.indices if keep(i)) yield xs(i)
+    return acc ++ added
   }
 
   /** Namespace.ownedMember: the owned member elements of the owned owning memberships. */
@@ -70,7 +92,7 @@ object Inheritance {
   def membershipsOfVisibility(r: Resolver, ns: Z, visibility: Z, excluded: ZSet): ISZ[Z] = {
     var mems = ISZ[Z]()
     for (m <- Derived.ownedMemberships(r, ns) if visibility < 0 || Derived.visibility(r, m) == visibility) {
-      mems = addAllUnique(mems, ISZ(m))
+      mems = addAllUnique(r, mems, ISZ(m))
     }
     val imports: ISZ[Z] = for (i <- Derived.ownedImports(r, ns) if visibility < 0 || Derived.visibility(r, i) == visibility) yield i
     excluded.add(ns)
@@ -88,7 +110,7 @@ object Inheritance {
     if (Derived.isA(r, imp, Cls.NamespaceImport)) {
       val ns = r.refValue(imp, Feat.NamespaceImport_importedNamespace)
       if (ns >= 0 && !excluded.contains(ns)) {
-        return addAllUnique(acc, visibleMemberships(r = r, ns = ns, excluded = excluded, isRecursive = isRecursive,
+        return addAllUnique(r, acc, visibleMemberships(r = r, ns = ns, excluded = excluded, isRecursive = isRecursive,
           includeAll = isImportAll))
       }
       return acc
@@ -97,11 +119,11 @@ object Inheritance {
     if (m < 0) {
       return acc
     }
-    var out = addAllUnique(acc, ISZ(m))
+    var out = addAllUnique(r, acc, ISZ(m))
     if (isRecursive) {
       val e = Derived.memberElement(r, m)
       if (Derived.isA(r, e, Cls.Namespace) && !excluded.contains(e)) {
-        out = addAllUnique(out, visibleMemberships(r = r, ns = e, excluded = excluded, isRecursive = T,
+        out = addAllUnique(r, out, visibleMemberships(r = r, ns = e, excluded = excluded, isRecursive = T,
           includeAll = isImportAll))
       }
     }
@@ -119,7 +141,7 @@ object Inheritance {
       for (member <- ownedMembers(r, ns)) {
         if (Derived.isA(r, member, Cls.Namespace) &&
           (includeAll || Derived.visibility(r, Derived.owningMembership(r, member)) == VisibilityKind.PUBLIC)) {
-          vm = addAllUnique(vm, visibleMemberships(r = r, ns = member, excluded = excluded, isRecursive = T,
+          vm = addAllUnique(r, vm, visibleMemberships(r = r, ns = member, excluded = excluded, isRecursive = T,
             includeAll = includeAll))
         }
       }
@@ -135,10 +157,10 @@ object Inheritance {
         inherited = for (m <- inherited if Derived.visibility(r, m) == VisibilityKind.PUBLIC) yield m
         if (cached) {
           // the pilot's removeIf filters the cached list itself: later reads see it filtered
-          r.inheritedCache = r.inheritedCache + ns ~> inherited
+          r.inheritedCache.put(ns, inherited)
         }
       }
-      vm = addAllUnique(vm, inherited)
+      vm = addAllUnique(r, vm, inherited)
     }
     return vm
   }
@@ -219,9 +241,9 @@ object Inheritance {
   /** TypeAdapter.getNonPrivateMembership: public, then protected (owned and imported), then inherited memberships. */
   def nonPrivateMembership(r: Resolver, t: Z, excludedNamespaces: ZSet, excludedTypes: ZSet, excludeImplied: B): ISZ[Z] = {
     var out = membershipsOfVisibility(r = r, ns = t, visibility = VisibilityKind.PUBLIC, excluded = excludedNamespaces)
-    out = addAllUnique(out, membershipsOfVisibility(r = r, ns = t, visibility = VisibilityKind.PROTECTED,
+    out = addAllUnique(r, out, membershipsOfVisibility(r = r, ns = t, visibility = VisibilityKind.PROTECTED,
       excluded = excludedNamespaces))
-    out = addAllUnique(out, inheritedMemberships(r = r, t = t, excludedNamespaces = excludedNamespaces,
+    out = addAllUnique(r, out, inheritedMemberships(r = r, t = t, excludedNamespaces = excludedNamespaces,
       excludedTypes = excludedTypes, excludeImplied = excludeImplied))
     return out
   }
@@ -234,10 +256,10 @@ object Inheritance {
       // computed before the cache is read again: the computation fills the cache for other types
       val np = nonPrivateMembership(r = r, t = t, excludedNamespaces = excludedNamespaces,
         excludedTypes = excludedTypes, excludeImplied = excludeImplied)
-      r.nonPrivateCache = r.nonPrivateCache + t ~> np
+      r.nonPrivateCache.put(t, np)
     }
     r.nonPrivateCache.get(t) match {
-      case Some(np) => return addAllUnique(acc, np)
+      case Some(np) => return addAllUnique(r, acc, np)
       case _ => return acc
     }
   }
@@ -270,7 +292,7 @@ object Inheritance {
     }
     Transformations.addAdditionalMembersTo(r, t)
     val x = Redefinitions.featuresRedefinedBy(r, t, -1)
-    r.redefinedByTypeCache = r.redefinedByTypeCache + t ~> x
+    r.redefinedByTypeCache.put(t, x)
     return x
   }
 
@@ -314,7 +336,7 @@ object Inheritance {
   def inheritedMembership(r: Resolver, t: Z): ISZ[Z] = {
     val x = inheritedMemberships(r = r, t = t, excludedNamespaces = Scopes.newSet, excludedTypes = Scopes.newSet,
       excludeImplied = F)
-    r.inheritedCache = r.inheritedCache + t ~> x
+    r.inheritedCache.put(t, x)
     return x
   }
 
@@ -329,10 +351,10 @@ object Inheritance {
     val supers = allSupertypes(r, t)
     for (m <- inheritedMembership(r, t)) {
       if (Derived.isA(r, m, Cls.FeatureMembership) && ops.ISZOps(supers).contains(Derived.membershipOwningNamespace(r, m))) {
-        out = addAllUnique(out, ISZ(m))
+        out = addAllUnique(r, out, ISZ(m))
       }
     }
-    r.featureMembershipCache = r.featureMembershipCache + t ~> out
+    r.featureMembershipCache.put(t, out)
     return out
   }
 
@@ -368,7 +390,7 @@ object Inheritance {
       case _ =>
     }
     // a unique list, as the pilot's: a type added again is not
-    var types = addAllUnique(ISZ(), collectTypes(r, f, Scopes.newSet))
+    var types = addAllUnique(r, ISZ(), collectTypes(r, f, Scopes.newSet))
     // removeRedundantTypes, from the last
     var i = types.size - 1
     while (i >= 0) {
@@ -378,7 +400,7 @@ object Inheritance {
       }
       i = i - 1
     }
-    r.typesCache = r.typesCache + f ~> types
+    r.typesCache.put(f, types)
     return types
   }
 

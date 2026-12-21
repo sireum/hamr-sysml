@@ -76,15 +76,24 @@ object Ref {
 
   /** The children of e for a containment feature, in order. */
   @pure def childrenOf(e: Z, feature: Z): ISZ[Z] = {
+    val (lo, hi) = childRange(e, feature)
+    return for (k <- lo until hi) yield children(k).toZ
+  }
+
+  /** The indices in children of e's children for a containment feature: lo until hi (they are grouped by feature in
+    * increasing feature index). */
+  @pure def childRange(e: Z, feature: Z): (Z, Z) = {
     val f = conversions.Z.toS32(feature)
-    var r = ISZ[Z]()
-    for (k <- childStart(e).toZ until childStart(e + 1).toZ) {
-      val c = children(k)
-      if (containment(c.toZ) == f) {
-        r = r :+ c.toZ
-      }
+    val end = childStart(e + 1).toZ
+    var lo = childStart(e).toZ
+    while (lo < end && containment(children(lo).toZ) < f) {
+      lo = lo + 1
     }
-    return r
+    var hi = lo
+    while (hi < end && containment(children(hi).toZ) == f) {
+      hi = hi + 1
+    }
+    return (lo, hi)
   }
 
   /** The first child of e for a containment feature, or -1. */

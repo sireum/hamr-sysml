@@ -311,7 +311,7 @@ object Scopes {
   /** KerMLScope.resolve() */
   def resolve(r: Resolver, st: Search, fr: ScopeFrame): Unit = {
     if (st.targetqn.nonEmpty && fr.skip >= 0) {
-      r.visited = r.visited + fr.skip
+      r.visited.add(fr.skip)
     }
     if (Derived.isA(r, fr.ns, Cls.Type) && fr.isRedefinition) {
       // for a redefinition within a type, the search starts with the inherited members
@@ -325,7 +325,7 @@ object Scopes {
         includeImplicitGen = T, includeAll = includeAll)
     }
     if (st.targetqn.nonEmpty && fr.skip >= 0) {
-      r.visited = r.visited - fr.skip
+      r.visited.remove(fr.skip)
     }
   }
 
@@ -395,7 +395,7 @@ object Scopes {
           val vis = Derived.visibility(r, mem)
           if (includeAll || isInsideScope || vis == VisibilityKind.PUBLIC || (vis == VisibilityKind.PROTECTED && isInheriting)) {
             // proxy resolution may resolve names again: mem is left out of the scope meanwhile
-            r.visited = r.visited + mem
+            r.visited.add(mem)
             val own = Derived.isA(r, mem, Cls.OwningMembership) && fr.isFirstScope && ns == fr.ns &&
               Derived.ownedMemberElement(r, mem) == fr.element
             val memberName: Option[String] =
@@ -406,7 +406,7 @@ object Scopes {
               includeImplicitGen = includeImplicitGen, includeAll = includeAll)) {
               return T
             }
-            r.visited = r.visited + mem // in case checkElementName removed it
+            r.visited.add(mem) // in case checkElementName removed it
             val memberShortName: Option[String] =
               if (own) Derived.str(r, Derived.ownedMemberElement(r, mem), Feat.Element_declaredShortName)
               else Derived.memberShortName(r, mem)
@@ -415,7 +415,7 @@ object Scopes {
               includeImplicitGen = includeImplicitGen, includeAll = includeAll)) {
               return T
             }
-            r.visited = r.visited - mem
+            r.visited.remove(mem)
           }
         }
       }
@@ -434,7 +434,7 @@ object Scopes {
         if (checkQualifiedName(st, elementqn, checkIfAdded)) {
           // the member element is resolved as late as possible
           val memberElement = Derived.memberElement(r, mem)
-          r.visited = r.visited - mem
+          r.visited.remove(mem)
           if (memberElement >= 0 && !redefined.contains(memberElement) &&
             visitQualifiedName(r = r, st = st, fr = fr, elementqn = elementqn, mem = mem, memberElement = memberElement,
               ownedVisited = ownedVisited, visited = visited, includeImplicitGen = includeImplicitGen,
@@ -505,11 +505,11 @@ object Scopes {
     if (Derived.isA(r, ns, Cls.Type)) {
       val conjugator = Derived.ownedConjugator(r, ns)
       if (conjugator >= 0 && !r.visited.contains(conjugator)) {
-        r.visited = r.visited + conjugator
+        r.visited.add(conjugator)
         val found = resolveIfUnvisited(r = r, st = st, fr = fr, ns = r.refValue(conjugator, Feat.Conjugation_originalType),
           qn = qn, checkIfAdded = F, visited = visited, redefined = newSet, isInheriting = F, isRecursive = F,
           includeImplicitGen = includeImplicit, includeAll = F)
-        r.visited = r.visited - conjugator
+        r.visited.remove(conjugator)
         if (found) {
           return T
         }
@@ -527,20 +527,20 @@ object Scopes {
       for (e <- Derived.ownedSpecializations(r, ns)) {
         if (!r.visited.contains(e)) {
           // e is left out while its general type is resolved
-          r.visited = r.visited + e
+          r.visited.add(e)
           val found = resolveIfUnvisited(r = r, st = st, fr = fr, ns = r.refValue(e, Feat.Specialization_general), qn = qn,
             checkIfAdded = F, visited = visited, redefined = newRedefined, isInheriting = isInheriting,
             isRecursive = F, includeImplicitGen = includeImplicit, includeAll = F)
-          r.visited = r.visited - e
+          r.visited.remove(e)
           if (found) {
             isFound = T
           }
         }
       }
       if (includeImplicit && !r.visited.contains(ns)) {
-        r.visited = r.visited + ns
+        r.visited.add(ns)
         val implicitTypes = Transformations.implicitGeneralTypesFor(r, ns)
-        r.visited = r.visited - ns
+        r.visited.remove(ns)
         for (typ <- implicitTypes) {
           if (resolveIfUnvisited(r = r, st = st, fr = fr, ns = typ, qn = qn, checkIfAdded = F, visited = visited,
             redefined = newRedefined, isInheriting = isInheriting, isRecursive = F, includeImplicitGen = T, includeAll = F)) {
@@ -570,10 +570,10 @@ object Scopes {
             st.importingPackages = st.importingPackages + ns
           }
           // e is left out while its imported namespace is resolved
-          r.visited = r.visited + e
+          r.visited.add(e)
           val found = resolveImport(r = r, st = st, fr = fr, imp = e, qn = qn, visited = visited,
             includeImplicitGen = includeImplicitGen)
-          r.visited = r.visited - e
+          r.visited.remove(e)
           st.importingPackages = st.importingPackages - ns
           if (found) {
             return T

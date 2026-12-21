@@ -170,6 +170,24 @@ trait ResolveComparison { this: TestSuite =>
     var resolveNs = 0L
     var maxHeap = 0L
     val bench = System.getenv("KERML_RESOLVE_BENCH") != null
+    // KERML_RESOLVE_WARMUP=<n>: every set is loaded and resolved n times first, untimed and unchecked (to time a
+    // warmed-up JVM)
+    val warmup = scala.Option(System.getenv("KERML_RESOLVE_WARMUP")).map(_.toInt).getOrElse(0)
+    var warmIndexLoaded: B = F
+    for (_ <- 0 until warmup; set <- sets) {
+      val inputs = set.order.map { l =>
+        val p = pathOf(root, l)
+        Loader.Input(p.toUri, p.read, p.ext == String("sysml"))
+      }
+      val loaded = Loader.loadAll(cache, ISZ(inputs: _*), Z(Runtime.getRuntime.availableProcessors))
+      val ok = set.order.indices.filter(i => loaded(i).fileOpt.nonEmpty)
+      val r = Resolver.create(Model.create(ISZ(ok.map(i => loaded(i).fileOpt.get): _*),
+        ISZ(ok.map(i => inputs(i).isSysML): _*)), index, warmIndexLoaded)
+      val fileOf = ok.map(set.order(_)).zipWithIndex.toMap
+      for ((f, _) <- set.files if fileOf.contains(f)) r.resolveFile(fileOf(f))
+      warmIndexLoaded = r.indexLoaded
+    }
+    if (warmup > 0) println(s"   (after $warmup untimed rounds)")
     for (set <- sets) {
       val tl = System.nanoTime()
       // the set's files, in the pilot's order

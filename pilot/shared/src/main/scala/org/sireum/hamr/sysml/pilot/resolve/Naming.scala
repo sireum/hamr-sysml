@@ -104,9 +104,9 @@ object Naming {
       result match {
         case Some(n) =>
           if (isName) {
-            r.effectiveNames = r.effectiveNames + f ~> n
+            r.effectiveNames.put(f, n)
           } else {
-            r.effectiveShortNames = r.effectiveShortNames + f ~> n
+            r.effectiveShortNames.put(f, n)
           }
         case _ =>
       }

@@ -46,7 +46,7 @@ object Featuring {
     }
     val ts = implicitOf(r, f)
     if (!ops.ISZOps(ts).contains(t)) {
-      r.featuring = r.featuring + f ~> (ts :+ t)
+      r.featuring.put(f, (ts :+ t))
     }
   }
 
@@ -76,13 +76,13 @@ object Featuring {
     for (tf <- ownedTypeFeaturings(r, f)) {
       val t = r.refValueOrProxy(tf, Feat.TypeFeaturing_featuringType)
       if (t != -1) {
-        out = Inheritance.addAllUnique(out, ISZ(t))
+        out = Inheritance.addAllUnique(r, out, ISZ(t))
       }
     }
-    out = Inheritance.addAllUnique(out, implicitOf(r, f))
+    out = Inheritance.addAllUnique(r, out, implicitOf(r, f))
     val first = firstChainingFeatureOf(r, f)
     if (first >= 0) {
-      out = Inheritance.addAllUnique(out, featuringTypesOf(r, first))
+      out = Inheritance.addAllUnique(r, out, featuringTypesOf(r, first))
     }
     return out
   }
@@ -196,7 +196,7 @@ object Featuring {
       !(Derived.bool(r, u, Feat.Feature_isPortion) || specializesLibrary(r, u, "Links::SelfLink") ||
         specializesLibrary(r, u, "Occurrences::HappensLink") ||
         (Derived.bool(r, u, Feat.Feature_isComposite) && specializesLibrary(r, u, "Actions::Action")))
-    r.mayTimeVaryCache = r.mayTimeVaryCache + u ~> b
+    r.mayTimeVaryCache.put(u, b)
     return b
   }
 

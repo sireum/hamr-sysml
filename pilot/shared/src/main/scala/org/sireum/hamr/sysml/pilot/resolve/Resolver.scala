@@ -30,7 +30,7 @@
 package org.sireum.hamr.sysml.pilot.resolve
 
 import org.sireum._
-import org.sireum.hamr.sysml.kerml.model.{ClassTable, Model, Ref}
+import org.sireum.hamr.sysml.kerml.model.{ClassTable, HashMapBuilder, IdMap, IdSet, Model, Ref}
 import org.sireum.hamr.sysml.pilot.metamodel.Metamodel
 
 object Resolver {
@@ -68,20 +68,26 @@ object Resolver {
       owners = owners ++ ownerIS
       features = features ++ featureIS
     }
-    return Resolver(md = md, index = index, refOwner = owners, refFeature = features,
-      links = MSZ.create(owners.size, Unresolved), failedAt = MSZ.create(owners.size, 0), visited = HashSet.empty, cycled = HashSet.empty,
-      exports = MSZ.create(md.files.size, None()), effectiveNames = HashMap.empty, effectiveShortNames = HashMap.empty,
-      indexLoaded = indexLoaded, implied = HashMap.empty, qnIndex = None(), nonPrivateCache = HashMap.empty,
-      inheritedCache = HashMap.empty, redefinedByTypeCache = HashMap.empty, featureMembershipCache = HashMap.empty,
-      cycles = 0, transformed = HashSet.empty, linkDepth = 0, resolving = HashSet.empty, typesCache = HashMap.empty,
-      allRedefinedCache = HashMap.empty, featuring = HashMap.empty, mayTimeVaryCache = HashMap.empty,
-      bindings = HashMap.empty, computingTransitionLinks = HashSet.empty, metaclassFeatures = HashMap.empty,
-      baseTypesBlocked = HashSet.empty, evalErrors = ISZ(), boundValues = HashMap.empty,
+    // the maps by element number have room for the loaded elements, those by reference number for the references
+    val n = md.size
+    return Resolver(md = md, index = index, inLibrary = for (f <- md.files) yield LibraryIndex.appliesTo(f.uri),
+      refOwner = owners, refFeature = features,
+      links = MSZ.create(owners.size, Unresolved), failedAt = MSZ.create(owners.size, 0), visited = IdSet.create(n),
+      scratch = IdSet.create(n),
+      cycled = IdSet.create(owners.size), exports = MSZ.create(md.files.size, None()),
+      effectiveNames = IdMap.create(n), effectiveShortNames = IdMap.create(n), indexLoaded = indexLoaded,
+      implied = IdMap.create(n), qnIndex = None(), nonPrivateCache = IdMap.create(n), inheritedCache = IdMap.create(n),
+      redefinedByTypeCache = IdMap.create(n), featureMembershipCache = IdMap.create(n), cycles = 0,
+      transformed = IdSet.create(n), linkDepth = 0, resolving = IdSet.create(owners.size), typesCache = IdMap.create(n),
+      allRedefinedCache = IdMap.create(n), featuring = IdMap.create(n), mayTimeVaryCache = IdMap.create(n),
+      bindings = IdMap.create(n), computingTransitionLinks = IdSet.create(n), metaclassFeatures = IdMap.create(n),
+      baseTypesBlocked = IdSet.create(n), evalErrors = ISZ(), boundValues = IdMap.create(n),
       booleanLiterals = HashMap.empty)
   }
 }
 
-/** Resolution of a set of loaded files: each written reference's link state (links, by reference number:
+/** Resolution of a set of loaded files (with whether each is in the library, which decides whether the library
+  * index applies to it: inLibrary): each written reference's link state (links, by reference number:
   * Unresolved, Failed, Resolving, or the element it resolved to) and, for a failed one, the count of its file's
   * changes when it failed (failedAt: md.changes), the scope provider's set of visited elements
   * (KerMLScopeProvider.visited: memberships, imports, specializations and the like skipped while they are being
@@ -94,39 +100,43 @@ object Resolver {
   * the types computing their base types (TypeAdapter.isGetBaseTypes, inverted), what the evaluator could not do
   * (evalErrors: a property read by name that is not ported, each once), the evaluator's feature values bound to an
   * expression already in the model (boundValues: the pilot moves the expression into the feature value), its true and
-  * false literals (booleanLiterals: one each), and the elements transformed. */
+  * false literals (booleanLiterals: one each), and the elements transformed. What is kept by element or reference
+  * number is in an IdMap or IdSet (arrays indexed by the number), so that it is updated in place; scratch is a set
+  * that a computation may use and must leave empty (Inheritance.addAllUnique). */
 @record class Resolver(val md: Model,
                        val index: Option[LibraryIndex],
+                       val inLibrary: ISZ[B],
                        val refOwner: ISZ[Z],
                        val refFeature: ISZ[Z],
                        val links: MSZ[Z],
                        val failedAt: MSZ[Z],
-                       var visited: HashSet[Z],
-                       var cycled: HashSet[Z],
+                       val visited: IdSet,
+                       val scratch: IdSet,
+                       val cycled: IdSet,
                        val exports: MSZ[Option[HashMap[String, ISZ[Z]]]],
-                       var effectiveNames: HashMap[Z, String],
-                       var effectiveShortNames: HashMap[Z, String],
+                       val effectiveNames: IdMap[String],
+                       val effectiveShortNames: IdMap[String],
                        var indexLoaded: B,
-                       var implied: HashMap[Z, ImpliedState],
+                       val implied: IdMap[ImpliedState],
                        var qnIndex: Option[HashMap[ISZ[String], Z]],
-                       var nonPrivateCache: HashMap[Z, ISZ[Z]],
-                       var inheritedCache: HashMap[Z, ISZ[Z]],
-                       var redefinedByTypeCache: HashMap[Z, ISZ[Z]],
-                       var featureMembershipCache: HashMap[Z, ISZ[Z]],
+                       val nonPrivateCache: IdMap[ISZ[Z]],
+                       val inheritedCache: IdMap[ISZ[Z]],
+                       val redefinedByTypeCache: IdMap[ISZ[Z]],
+                       val featureMembershipCache: IdMap[ISZ[Z]],
                        var cycles: Z,
-                       var transformed: HashSet[Z],
+                       val transformed: IdSet,
                        var linkDepth: Z,
-                       var resolving: HashSet[Z],
-                       var typesCache: HashMap[Z, ISZ[Z]],
-                       var allRedefinedCache: HashMap[Z, HashSet[Z]],
-                       var featuring: HashMap[Z, ISZ[Z]],
-                       var mayTimeVaryCache: HashMap[Z, B],
-                       var bindings: HashMap[Z, (ISZ[Z], ISZ[Z])],
-                       var computingTransitionLinks: HashSet[Z],
-                       var metaclassFeatures: HashMap[Z, Z],
-                       var baseTypesBlocked: HashSet[Z],
+                       val resolving: IdSet,
+                       val typesCache: IdMap[ISZ[Z]],
+                       val allRedefinedCache: IdMap[HashSet[Z]],
+                       val featuring: IdMap[ISZ[Z]],
+                       val mayTimeVaryCache: IdMap[B],
+                       val bindings: IdMap[(ISZ[Z], ISZ[Z])],
+                       val computingTransitionLinks: IdSet,
+                       val metaclassFeatures: IdMap[Z],
+                       val baseTypesBlocked: IdSet,
                        var evalErrors: ISZ[String],
-                       var boundValues: HashMap[Z, Z],
+                       val boundValues: IdMap[Z],
                        var booleanLiterals: HashMap[B, Z]) {
 
   @pure def t: ClassTable = {
@@ -144,7 +154,7 @@ object Resolver {
     if (k < 0) {
       return T // no resource
     }
-    if (LibraryIndex.appliesTo(md.files(k).uri)) {
+    if (inLibrary(k)) {
       indexLoaded = T
     } else if (!indexLoaded) {
       return T // the empty index lists no namespace
@@ -234,20 +244,20 @@ object Resolver {
     if (tracked) {
       if (resolving.contains(n)) {
         linkDepth = linkDepth - 1
-        cycled = cycled + n
+        cycled.add(n)
         cycles = cycles + 1
         return -1
       }
-      resolving = resolving + n
+      resolving.add(n)
     }
     links(n) = Resolver.Resolving
     val target = Scopes.linkedObject(r = this, context = refOwner(n), feature = refFeature(n), spelling = spelling)
     if (tracked) {
-      resolving = resolving - n
+      resolving.remove(n)
     }
     linkDepth = linkDepth - 1
     if (cycled.contains(n)) {
-      cycled = cycled - n
+      cycled.remove(n)
       fail(n)
       return -1
     }
@@ -299,7 +309,7 @@ object Resolver {
     * containment pre-order (what KerMLLibraryProvider finds among the exported objects); -1 if none. */
   def exportedElement(segments: ISZ[String]): Z = {
     if (qnIndex.isEmpty) {
-      var m = HashMap.empty[ISZ[String], Z]
+      val m = HashMapBuilder.create[ISZ[String], Z](md.loaded)
       for (k <- md.files.indices) {
         val f = md.files(k)
         val start = md.fileStart(k)
@@ -315,14 +325,14 @@ object Resolver {
                 case _ => ISZ(name)
               }
               nearest(i) = Some(q)
-              if (!m.contains(q)) {
-                m = m + q ~> (start + i)
+              if (m.get(q).isEmpty) {
+                m.put(q, start + i)
               }
             case _ => nearest(i) = above
           }
         }
       }
-      qnIndex = Some(m)
+      qnIndex = Some(m.build)
     }
     return qnIndex.get.get(segments).getOrElse(-1)
   }
@@ -339,7 +349,7 @@ object Resolver {
     val start = md.fileStart(k)
     // namedAbove(i): whether element i has a named container (directly or not)
     val namedAbove = MSZ.create(f.size, F)
-    var m = HashMap.empty[String, ISZ[Z]]
+    val m = HashMapBuilder.create[String, ISZ[Z]](0)
     for (i <- 0 until f.size) {
       val c = f.containerOf(i)
       if (c >= 0) {
@@ -352,12 +362,13 @@ object Resolver {
               case Some(x) => x
               case _ => ISZ()
             }
-            m = m + name ~> (old :+ (start + i))
+            m.put(name, old :+ (start + i))
           case _ =>
         }
       }
     }
-    exports(k) = Some(m)
-    return m
+    val r = m.build
+    exports(k) = Some(r)
+    return r
   }
 }

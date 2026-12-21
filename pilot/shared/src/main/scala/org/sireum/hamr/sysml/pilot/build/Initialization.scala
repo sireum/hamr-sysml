@@ -32,12 +32,31 @@ object Initialization {
     (Cls.SelectExpression, Feat.OperatorExpression_operator, Value.Str("select")))
 
   /** The value of feature f of an element of class c that the source does not write: the implementation's
-    * (for c or a superclass), or the metamodel's default, if any. */
+    * (for c or a superclass), or the metamodel's default, if any (defaults, by class and feature). */
   @pure def default(c: Z, f: Z): Option[Value] = {
+    return defaults(c * Metamodel.table.features.size + f)
+  }
+
+  /** For class c and feature f, at c * (the number of features) + f: the implementation's value (the first in
+    * values for c or a superclass), else the metamodel's default, if any. */
+  val defaults: ISZ[Option[Value]] = {
     val t: ClassTable = Metamodel.table
-    for (v <- values if t.isSubclass(c, v._1) && v._2 == f) {
-      return Some(v._3)
+    val nf = t.features.size
+    val featureDefaults: ISZ[Option[Value]] = for (f <- 0 until nf) yield featureDefault(f)
+    val table = MSZ.create[Option[Value]](t.classes.size * nf, None())
+    for (c <- t.classes.indices; f <- 0 until nf) {
+      table(c * nf + f) = featureDefaults(f)
     }
+    // the first value for a class or a superclass wins: set them last to first
+    for (v <- ops.ISZOps(values).reverse; c <- t.classes.indices if t.isSubclass(c, v._1)) {
+      table(c * nf + v._2) = Some(v._3)
+    }
+    table.toIS
+  }
+
+  /** The metamodel's default for feature f, if any. */
+  @pure def featureDefault(f: Z): Option[Value] = {
+    val t: ClassTable = Metamodel.table
     t.features(f).default match {
       case Some(d) =>
         t.features(f).kind match {

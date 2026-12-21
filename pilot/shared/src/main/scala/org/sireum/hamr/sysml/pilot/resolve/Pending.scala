@@ -66,7 +66,7 @@ object Redefinitions {
       case Some(set) => return set
       case _ =>
     }
-    r.allRedefinedCache = r.allRedefinedCache + f ~> HashSet.empty[Z]
+    r.allRedefinedCache.put(f, HashSet.empty[Z])
     if (f >= 0) {
       // forceComputeRedefinitions
       val s = Implied.state(r, f)
@@ -74,9 +74,9 @@ object Redefinitions {
     }
     val set = addAllRedefinedFeaturesTo(r = r, f = f, set0 = HashSet.empty, root = f)
     if (set.contains(Resolver.Proxy)) {
-      r.allRedefinedCache = r.allRedefinedCache -- ISZ(f)
+      r.allRedefinedCache.remove(f)
     } else {
-      r.allRedefinedCache = r.allRedefinedCache + f ~> set
+      r.allRedefinedCache.put(f, set)
     }
     return set
   }
@@ -85,7 +85,7 @@ object Redefinitions {
     * grows). */
   def addAllRedefinedFeaturesTo(r: Resolver, f: Z, set0: HashSet[Z], root: Z): HashSet[Z] = {
     var set = set0 + f
-    r.allRedefinedCache = r.allRedefinedCache + root ~> set
+    r.allRedefinedCache.put(root, set)
     if (f < 0) {
       return set // a proxy redefines nothing
     }

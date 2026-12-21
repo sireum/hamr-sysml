@@ -46,7 +46,7 @@ object Transform {
   /** ElementAdapter.transform: doTransform, once. */
   def transform(r: Resolver, g: Z): Unit = {
     if (!r.transformed.contains(g)) {
-      r.transformed = r.transformed + g
+      r.transformed.add(g)
       doTransform(r, g)
     }
   }
@@ -332,15 +332,15 @@ object Transform {
     * memberships; FeatureAdapter's stored effective names, types and all redefined features; UsageAdapter's
     * mayTimeVary. */
   def clearCaches(r: Resolver, g: Z): Unit = {
-    r.inheritedCache = r.inheritedCache -- ISZ(g)
-    r.nonPrivateCache = r.nonPrivateCache -- ISZ(g)
-    r.redefinedByTypeCache = r.redefinedByTypeCache -- ISZ(g)
-    r.featureMembershipCache = r.featureMembershipCache -- ISZ(g)
-    r.effectiveNames = r.effectiveNames -- ISZ(g)
-    r.effectiveShortNames = r.effectiveShortNames -- ISZ(g)
-    r.typesCache = r.typesCache -- ISZ(g)
-    r.allRedefinedCache = r.allRedefinedCache -- ISZ(g)
-    r.mayTimeVaryCache = r.mayTimeVaryCache -- ISZ(g)
+    r.inheritedCache.remove(g)
+    r.nonPrivateCache.remove(g)
+    r.redefinedByTypeCache.remove(g)
+    r.featureMembershipCache.remove(g)
+    r.effectiveNames.remove(g)
+    r.effectiveShortNames.remove(g)
+    r.typesCache.remove(g)
+    r.allRedefinedCache.remove(g)
+    r.mayTimeVaryCache.remove(g)
   }
 
   /** TypeAdapter.removeUnnecessaryImplicitGeneralTypes: implied redefinitions of features the type redefines

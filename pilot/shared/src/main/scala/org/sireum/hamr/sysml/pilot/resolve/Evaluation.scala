@@ -369,7 +369,7 @@ object Evaluation {
         } else {
           // the pilot moves an expression already in the model into the feature value (FeatureValue.setValue: an
           // EMF containment), taking it out of the model; the port leaves it there and binds it
-          r.boundValues = r.boundValues + fv ~> valueExpr
+          r.boundValues.put(fv, valueExpr)
         }
         appendRelationship(r, actual, fv)
         val red = r.md.newElement(Cls.Redefinition, -1)
@@ -494,7 +494,7 @@ object Evaluation {
     r.md.setRefs(annotation, Feat.Annotation_annotatedElement, ISZ(Ref.Known(g)))
     appendRelationship(r, mf, typing)
     appendRelationship(r, mf, annotation)
-    r.metaclassFeatures = r.metaclassFeatures + g ~> mf
+    r.metaclassFeatures.put(g, mf)
     return mf
   }
 
@@ -1324,7 +1324,7 @@ object Evaluation {
     for (mf <- allMetadataFeaturesOf(r, g)) {
       // the metaclass resolved first (FeatureUtil.getTypesOf)
       Inheritance.collectTypes(r, mf, visited)
-      r.baseTypesBlocked = r.baseTypesBlocked + g
+      r.baseTypesBlocked.add(g)
       val baseTypeFeature: Z = Adapters.defaultSupertypeFor(r.md.classOf(mf), "baseType") match {
         case Some(n) => Implied.libraryType(r, ISZ(n))
         case _ => -1
@@ -1343,7 +1343,7 @@ object Evaluation {
           }
         }
       }
-      r.baseTypesBlocked = r.baseTypesBlocked - g
+      r.baseTypesBlocked.remove(g)
     }
     return out
   }

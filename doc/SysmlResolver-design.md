@@ -1063,13 +1063,49 @@ build); aggregate counts are reported besides.
    | HAMR code generator models | 6.1 s | 24.2 s | 159 MiB |
    | HAMR front end models | 9.2 s | 52.9 s | 173 MiB |
 
-   The port is 4 to 8 times slower. A CPU profile of the library (async-profiler) puts 45% of the port's time in
+   The port was 4 to 8 times slower. A CPU profile of the library (async-profiler) put 45% of the port's time in
    Slang's immutable `HashMap` and `HashSet`, whose `+` copies the bucket array: inserting one entry into a
-   large map costs as much as the map, so a map filled one entry at a time costs quadratic time. The largest
-   are the implied general types (`Resolver.implied`), the model's edits (`Model.childEdits`, `refEdits`),
-   `transformed` and `featuring`. Next: keep such per-element state in arrays indexed by element (growing as
-   elements are created), then profile again. The port's heap (ResolveCompareTest's measurement) includes the
-   test's parsed listing, so it is not yet compared with the pilot's.
+   large map costs as much as the map, so a map filled one entry at a time costs quadratic time (`HashMap.++`
+   too: it adds one entry at a time).
+
+   **Speed, first round (2026-12-21).** Changes, each measured and profiled again:
+   - What is kept by element or reference number (the resolver's caches and sets, the model's edits) is in
+     `IdMap` and `IdSet` (hamr-sysml-kerml): arrays indexed by the number in chunks of 1024, made when first
+     written, updated in place. Assigning an array held in a local makes Slang copy it (`helper.assignMut`) and
+     `MS.++` copies element by element, so the arrays are never copied. (`MS.++` on an empty `MSZ[B]` fails:
+     it applies the other array's boxer to the empty one.)
+   - The export maps (`Resolver.exportsOf`, `exportedElement`) are built by `HashMapBuilder`, which fills
+     `HashMap`'s buckets in place and hands them to an immutable `HashMap` in linear time.
+   - `Model` keeps each loaded element's file and class in flat arrays (no binary search), reads a feature's
+     children as one range (they are grouped by feature), and caches the children by feature, and lists
+     computed from them alone (`Model.childDerived`: `Derived.ownedRelationshipsOf`, the owned relationships of
+     a class), until a child is inserted.
+   - Tables by class: `Adapters.adapterIsTable`, `Adapters.adapterParent`, `Derived.memberFeatureClasses`,
+     `Initialization.defaults` (class and feature); `Resolver.inLibrary` (per file; the URI was split on every
+     lookup); `Inheritance.addAllUnique` is linear (the resolver's scratch set).
+
+   | Set | pilot | port before | port now |
+   |---|---|---|---|
+   | library | 4.4 s | 36.1 s | 8.8 s |
+   | KerML examples | 1.0 s | 3.7 s | 1.3 s |
+   | SysML examples | 8.0 s | 40.0 s | 13.7 s |
+   | HAMR code generator models | 6.1 s | 24.2 s | 7.8 s |
+   | HAMR front end models | 9.2 s | 52.9 s | 16.7 s |
+
+   The port is now 1.3 to 2 times slower, and no immutable collection is hot. The profile is spread over the
+   basic accessors (`Model.classOf`, `ClassTable.isSubclass`, `Model.value`, `ElementFile.valueIndex`), each
+   paying for Slang's `Z` (arbitrary precision: every operation allocates) and boxed array reads; so further
+   gains come from calling them less. With every set resolved twice first (KERML_RESOLVE_WARMUP=2), the times
+   drop by 5 to 10% only (library 8.3 s, SysML 14.6 s before the last change): JIT warm-up is not the gap,
+   though the C2 compiler uses about as much CPU as resolution on other cores. The pilot's times are cold (one
+   JVM per listing). The port's heap (ResolveCompareTest's measurement) includes the test's parsed listing, so
+   it is not yet compared with the pilot's.
+
+   The resolver is to serve a language server (VS Code) as well as the batch front end: a long-lived process,
+   where the library is resolved once and shared and an edit re-resolves its file and what depends on it.
+   Next: the library resolved once (below), which every set now repeats in part; then fewer calls to the
+   basic accessors. The mutable structures (`IdMap`, `IdSet`, `HashMapBuilder`) are small enough to be given
+   contracts and proved with Logika.
 
 **The library, resolved once.** Reusing a resolved library across models (D4, D11) needs a contract: an
 immutable baseline (the library's files, links and caches as resolved on its own) and resolver-local state for

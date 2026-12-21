@@ -49,6 +49,19 @@ object Derived {
     return r.md.childrenOf(g, Feat.Element_ownedRelationship)
   }
 
+  /** g's owned relationships of a class (or a subclass): computed from g's children alone, so cached with them
+    * (Model.childDerived, under key -1 - c). */
+  def ownedRelationshipsOf(r: Resolver, g: Z, c: Z): ISZ[Z] = {
+    val key = -1 - c
+    r.md.childDerived(g, key) match {
+      case Some(xs) => return xs
+      case _ =>
+    }
+    val xs: ISZ[Z] = for (x <- ownedRelationships(r, g) if isA(r, x, c)) yield x
+    r.md.putChildDerived(g, key, xs)
+    return xs
+  }
+
   /** Relationship.ownedRelatedElement */
   @pure def ownedRelatedElements(r: Resolver, g: Z): ISZ[Z] = {
     return r.md.childrenOf(g, Feat.Relationship_ownedRelatedElement)
@@ -85,19 +98,19 @@ object Derived {
 
   /** Namespace.ownedMembership: the owned relationships that are memberships. */
   @pure def ownedMemberships(r: Resolver, ns: Z): ISZ[Z] = {
-    return for (x <- ownedRelationships(r, ns) if isA(r, x, Cls.Membership)) yield x
+    return ownedRelationshipsOf(r, ns, Cls.Membership)
   }
 
   /** Namespace.ownedImport */
   @pure def ownedImports(r: Resolver, ns: Z): ISZ[Z] = {
-    return for (x <- ownedRelationships(r, ns) if isA(r, x, Cls.Import)) yield x
+    return ownedRelationshipsOf(r, ns, Cls.Import)
   }
 
   /** Type_ownedSpecialization: the owned specializations whose specific type is the type (reading specific can
     * resolve a reference). */
   def ownedSpecializations(r: Resolver, typ: Z): ISZ[Z] = {
     var out = ISZ[Z]()
-    for (x <- ownedRelationships(r, typ) if isA(r, x, Cls.Specialization)) {
+    for (x <- ownedRelationshipsOf(r, typ, Cls.Specialization)) {
       if (specificOf(r, x) == typ) {
         out = out :+ x
       }
@@ -117,7 +130,7 @@ object Derived {
 
   /** Type_ownedConjugator: the first owned conjugation. */
   @pure def ownedConjugator(r: Resolver, typ: Z): Z = {
-    for (x <- ownedRelationships(r, typ) if isA(r, x, Cls.Conjugation)) {
+    for (x <- ownedRelationshipsOf(r, typ, Cls.Conjugation)) {
       return x
     }
     return -1
@@ -252,7 +265,14 @@ object Derived {
   /** The class a membership's owned member feature must have (FeatureMembership_ownedMemberFeature and the
     * delegates of the features that redefine it, such as ParameterMembership's ownedMemberParameter). */
   @pure def memberFeatureClass(r: Resolver, membership: Z): Z = {
-    val c = r.md.classOf(membership)
+    return memberFeatureClasses(r.md.classOf(membership))
+  }
+
+  /** memberFeatureClassOf for each class. */
+  val memberFeatureClasses: ISZ[Z] = for (c <- t.classes.indices) yield memberFeatureClassOf(c)
+
+  /** The class of the member feature of a membership of class c (memberFeatureClass). */
+  @pure def memberFeatureClassOf(c: Z): Z = {
     if (t.isSubclass(c, Cls.ActorMembership) || t.isSubclass(c, Cls.StakeholderMembership)) {
       return Cls.PartUsage
     } else if (t.isSubclass(c, Cls.SubjectMembership)) {
@@ -282,6 +302,6 @@ object Derived {
 
   /** Feature.ownedFeatureChaining */
   @pure def ownedFeatureChainings(r: Resolver, f: Z): ISZ[Z] = {
-    return for (x <- ownedRelationships(r, f) if isA(r, x, Cls.FeatureChaining)) yield x
+    return ownedRelationshipsOf(r, f, Cls.FeatureChaining)
   }
 }

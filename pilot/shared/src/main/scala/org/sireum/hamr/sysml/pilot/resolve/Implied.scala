@@ -58,7 +58,15 @@ object Adapters {
     return -1
   }
 
-  val adapterParent: HashMap[Z, Z] = HashMap.empty[Z, Z] ++ Metamodel.adapterParents
+  /** The parent of each adapter class (by its metaclass; -1: none or not an adapter class), from
+    * Metamodel.adapterParents. */
+  val adapterParent: ISZ[Z] = {
+    val ps = MSZ.create(t.classes.size, -1)
+    for (p <- Metamodel.adapterParents) {
+      ps(p._1) = p._2
+    }
+    ps.toIS
+  }
 
   /** The override of a virtual method that applies to element g: the first adapter class, from g's own up the
     * adapter classes' hierarchy, among those that override it (cs); -1 if none. */
@@ -73,19 +81,34 @@ object Adapters {
       if (ops.ISZOps(cs).contains(a)) {
         return a
       }
-      a = adapterParent.get(a).getOrElse(-1)
+      a = adapterParent(a)
     }
     return -1
   }
 
   /** The parent of adapter class a (-1: none), where a super call goes. */
   @pure def parentOf(a: Z): Z = {
-    return adapterParent.get(a).getOrElse(-1)
+    return if (a >= 0) adapterParent(a) else -1
   }
 
-  /** Whether g's adapter is an instance of adapter class a. */
+  /** Whether g's adapter is an instance of adapter class a: a is g's adapter class or above it (adapterIsTable). */
   @pure def adapterIs(r: Resolver, g: Z, a: Z): B = {
-    return overriding(r, g, ISZ(a)) == a
+    return adapterIsTable(r.md.classOf(g) * t.classes.size + a)
+  }
+
+  /** For class c and adapter class a, at c * (the number of classes) + a: whether the adapter of an element of
+    * class c is an instance of a. */
+  val adapterIsTable: ISZ[B] = {
+    val n = t.classes.size
+    val table = MSZ.create(n * n, F)
+    for (c <- 0 until n) {
+      var x = adapterClassOf(c)
+      while (x >= 0) {
+        table(c * n + x) = T
+        x = adapterParent(x)
+      }
+    }
+    table.toIS
   }
 
   val defaultSupertypes: HashMap[(Z, String), String] = {
@@ -124,7 +147,7 @@ object Implied {
   }
 
   def setState(r: Resolver, g: Z, s: ImpliedState): Unit = {
-    r.implied = r.implied + g ~> s
+    r.implied.put(g, s)
   }
 
   // ---------------------------------------------------------------- library types

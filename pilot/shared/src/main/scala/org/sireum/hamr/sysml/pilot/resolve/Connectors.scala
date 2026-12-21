@@ -52,13 +52,13 @@ object Connectors {
   /** TypeAdapter.addImplicitMemberBindingConnector */
   def addMemberBinding(r: Resolver, t: Z, c: Z): Unit = {
     val b = bindingsOf(r, t)
-    r.bindings = r.bindings + t ~> ((b._1 :+ c, b._2))
+    r.bindings.put(t, ((b._1 :+ c, b._2)))
   }
 
   /** TypeAdapter.addImplicitFeatureBindingConnector */
   def addFeatureBinding(r: Resolver, t: Z, c: Z): Unit = {
     val b = bindingsOf(r, t)
-    r.bindings = r.bindings + t ~> ((b._1, b._2 :+ c))
+    r.bindings.put(t, ((b._1, b._2 :+ c)))
   }
 
   // ---------------------------------------------------------------- creation (ConnectorUtil)
@@ -401,7 +401,7 @@ object Connectors {
     if (r.computingTransitionLinks.contains(transition)) {
       return Inheritance.transitionLinkFeatureOf(r, transition)
     }
-    r.computingTransitionLinks = r.computingTransitionLinks + transition
+    r.computingTransitionLinks.add(transition)
     var link = Inheritance.transitionLinkFeatureOf(r, transition)
     if (link < 0) {
       val succession = Usages.successionOf(r, transition)
@@ -424,7 +424,7 @@ object Connectors {
         }
       }
     }
-    r.computingTransitionLinks = r.computingTransitionLinks - transition
+    r.computingTransitionLinks.remove(transition)
     return link
   }
 

@@ -16,31 +16,47 @@ object Model {
       refStarts = refStarts :+ (refStarts(refStarts.size - 1) + f.refs.size)
     }
     val total = starts(starts.size - 1)
+    val fileOfLoaded = MSZ.create(total, s32"0")
+    val clsOfLoaded = MSZ.create(total, s32"0")
+    for (k <- files.indices) {
+      val kk = conversions.Z.toS32(k)
+      val f = files(k)
+      val start = starts(k)
+      for (i <- 0 until f.size) {
+        fileOfLoaded(start + i) = kk
+        clsOfLoaded(start + i) = f.cls(i)
+      }
+    }
     return Model(
       files = files,
       isSysML = isSysML,
       fileStart = starts,
       refStart = refStarts,
       loaded = total,
+      loadedFile = fileOfLoaded.toIS,
+      loadedCls = clsOfLoaded.toIS,
       newCls = Buffer.create(),
       newContainer = Buffer.create(),
       newContainment = Buffer.create(),
       newFile = Buffer.create(),
       edited = Buffer(MSZ.create(total, F), total),
-      childEdits = HashMap.empty,
-      valueEdits = HashMap.empty,
-      refEdits = HashMap.empty,
+      childEdits = IdMap.create(total),
+      valueEdits = IdMap.create(total),
+      refEdits = IdMap.create(total),
+      childCache = IdMap.create(total),
       changes = MSZ.create(files.size, 0))
   }
 }
 
 /** The elements of a set of loaded files, numbered as one, and the changes made to them after loading.
   *
-  * Element g < loaded is element g - fileStart(k) of file k; elements created later (by resolution) are numbered
+  * Element g < loaded is element g - fileStart(k) of file k (k = loadedFile(g)), of class loadedCls(g); elements created later (by resolution) are numbered
   * from loaded on, in the order created, and belong to a file (contained in it) or to none (held outside the
   * model, as the pilot's adapters hold implied elements). Changes to elements (a child inserted, a value set or
-  * cleared, the references of a feature set) are kept here, beside the files, which never change; every accessor reads through
-  * them. edited(g) says whether g has any change, so that an unchanged element costs no lookup.
+  * cleared, the references of a feature set) are kept here, by element (IdMap), beside the files, which never change; every accessor reads through
+  * them. edited(g) says whether g has any change, so that an unchanged element costs no lookup. childCache keeps
+  * the children read by feature (childrenOf) and lists computed from them (childDerived), until a child is
+  * inserted.
   *
   * changes(k) counts the changes to file k's contents: a child added to an element in the file, or a value or the
   * references of a feature of one set to something else. An element is in a file once it is contained in one of
@@ -56,36 +72,29 @@ object Model {
                     val fileStart: ISZ[Z],
                     val refStart: ISZ[Z],
                     val loaded: Z,
+                    val loadedFile: ISZ[S32],
+                    val loadedCls: ISZ[S32],
                     val newCls: Buffer[S32],
                     val newContainer: Buffer[Z],
                     val newContainment: Buffer[Z],
                     val newFile: Buffer[Z],
                     val edited: Buffer[B],
-                    var childEdits: HashMap[Z, ISZ[Z]],
-                    var valueEdits: HashMap[Z, ISZ[(Z, Option[Value])]],
-                    var refEdits: HashMap[Z, ISZ[(Z, ISZ[Ref])]],
+                    val childEdits: IdMap[ISZ[Z]],
+                    val valueEdits: IdMap[ISZ[(Z, Option[Value])]],
+                    val refEdits: IdMap[ISZ[(Z, ISZ[Ref])]],
+                    val childCache: IdMap[ISZ[(Z, ISZ[Z])]],
                     val changes: MSZ[Z]) {
 
   @pure def size: Z = {
     return loaded + newCls.size
   }
 
-  /** The file of a loaded element (by binary search), or of a created one (-1 if it is held outside the model). */
+  /** The file of a loaded element (loadedFile), or of a created one (-1 if it is held outside the model). */
   @pure def fileOf(g: Z): Z = {
     if (g >= loaded) {
       return newFile.data(g - loaded)
     }
-    var lo: Z = 0
-    var hi: Z = files.size - 1
-    while (lo < hi) {
-      val mid = (lo + hi + 1) / 2
-      if (fileStart(mid) <= g) {
-        lo = mid
-      } else {
-        hi = mid - 1
-      }
-    }
-    return lo
+    return loadedFile(g).toZ
   }
 
   /** The element number of file k's element i. */
@@ -95,8 +104,7 @@ object Model {
     if (g >= loaded) {
       return newCls.data(g - loaded).toZ
     }
-    val k = fileOf(g)
-    return files(k).cls(g - fileStart(k)).toZ
+    return loadedCls(g).toZ
   }
 
   /** g's container, or -1 (a file's root; an element created and not added to anything). */
@@ -136,12 +144,55 @@ object Model {
     return for (j <- f.childStart(i).toZ until f.childStart(i + 1).toZ) yield start + f.children(j).toZ
   }
 
-  /** g's children for a containment feature, in order. */
-  @pure def childrenOf(g: Z, feature: Z): ISZ[Z] = {
+  /** g's children for a containment feature, in order: kept in childCache until a child is inserted into g. */
+  def childrenOf(g: Z, feature: Z): ISZ[Z] = {
+    val cached: ISZ[(Z, ISZ[Z])] = childCache.get(g) match {
+      case Some(es) =>
+        for (e <- es if e._1 == feature) {
+          return e._2
+        }
+        es
+      case _ => ISZ()
+    }
+    val cs = computeChildrenOf(g, feature)
+    childCache.put(g, cached :+ ((feature, cs)))
+    return cs
+  }
+
+  /** A list computed from g's children alone (and their classes, which never change), cached by the caller under a
+    * negative key (non-negative keys are childrenOf's features); kept in childCache until a child is inserted into
+    * g. */
+  @pure def childDerived(g: Z, key: Z): Option[ISZ[Z]] = {
+    childCache.get(g) match {
+      case Some(es) =>
+        for (e <- es if e._1 == key) {
+          return Some(e._2)
+        }
+      case _ =>
+    }
+    return None()
+  }
+
+  /** Caches a list computed from g's children alone under a negative key (childDerived). */
+  def putChildDerived(g: Z, key: Z, xs: ISZ[Z]): Unit = {
+    if (key >= 0) {
+      halt(s"childDerived key $key is not negative")
+    }
+    val cached: ISZ[(Z, ISZ[Z])] = childCache.get(g) match {
+      case Some(es) => es
+      case _ => ISZ()
+    }
+    childCache.put(g, cached :+ ((key, xs)))
+  }
+
+  /** g's children for a containment feature, in order, computed. */
+  @pure def computeChildrenOf(g: Z, feature: Z): ISZ[Z] = {
     if (!edited.data(g) && g < loaded) {
       val k = fileOf(g)
       val start = fileStart(k)
-      return for (c <- files(k).childrenOf(g - start, feature)) yield start + c
+      val f = files(k)
+      val (lo, hi) = f.childRange(g - start, feature)
+      return for (j <- lo until hi) yield start + f.children(j).toZ
     }
     return for (c <- children(g) if containmentOf(c) == feature) yield c
   }
@@ -328,7 +379,8 @@ object Model {
     if (!placed) {
       r = r :+ child
     }
-    childEdits = childEdits + parent ~> r
+    childEdits.put(parent, r)
+    childCache.remove(parent)
     edited.data(parent) = T
     changed(parent)
   }
@@ -360,7 +412,7 @@ object Model {
       case Some(vs) => for (x <- vs if x._1 != feature) yield x
       case _ => ISZ()
     }
-    valueEdits = valueEdits + g ~> (old :+ ((feature, v)))
+    valueEdits.put(g, old :+ ((feature, v)))
     edited.data(g) = T
   }
 
@@ -374,7 +426,7 @@ object Model {
       case Some(x) => for (y <- x if y._1 != feature) yield y
       case _ => ISZ()
     }
-    refEdits = refEdits + g ~> (old :+ ((feature, rs)))
+    refEdits.put(g, old :+ ((feature, rs)))
     edited.data(g) = T
   }
 }
