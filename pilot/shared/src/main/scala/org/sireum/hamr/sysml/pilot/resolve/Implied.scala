@@ -156,13 +156,28 @@ object Implied {
     * (KerMLLibraryProvider.getElement: the first exported element with that qualified name, in the resource set's
     * order); -1 if none. */
   def libraryType(r: Resolver, names: ISZ[String]): Z = {
-    for (n <- names) {
-      val e = r.exportedElement(Names.toQualifiedName(n).segments)
+    var i: Z = 0
+    while (i < names.size) {
+      val e = r.exportedByName(names(i))
       if (Derived.isA(r, e, Cls.Type)) {
         return e
       }
+      i = i + 1
     }
     return -1
+  }
+
+  /** The index of kind in kinds, or kinds.size (ISZOps.indexOf, by a while loop: a return from a for loop's body is
+    * an exception on the JVM). */
+  @pure def kindIndex(kinds: ISZ[Z], kind: Z): Z = {
+    var i: Z = 0
+    while (i < kinds.size) {
+      if (kinds(i) == kind) {
+        return i
+      }
+      i = i + 1
+    }
+    return i
   }
 
   // ---------------------------------------------------------------- TypeAdapter's implicit general types
@@ -172,7 +187,7 @@ object Implied {
     val s = state(r, g)
     if (s.addAllowed && general >= 0 && general != g && !isImplicitSpecializationFor(r = r, g = g, kind = kind,
       general = general)) {
-      val k = ops.ISZOps(s.kinds).indexOf(kind)
+      val k = kindIndex(s.kinds, kind)
       if (k < s.kinds.size) {
         setState(r, g, s(generals = s.generals(k ~> (s.generals(k) :+ general))))
       } else {
@@ -186,7 +201,7 @@ object Implied {
   /** TypeAdapter.removeImplicitGeneralType */
   def removeImplicitGeneralType(r: Resolver, g: Z, kind: Z): Unit = {
     val s = state(r, g)
-    val k = ops.ISZOps(s.kinds).indexOf(kind)
+    val k = kindIndex(s.kinds, kind)
     if (k < s.kinds.size) {
       setState(r, g, s(kinds = ops.ISZOps(s.kinds).slice(0, k) ++ ops.ISZOps(s.kinds).slice(k + 1, s.kinds.size),
         generals = ops.ISZOps(s.generals).slice(0, k) ++ ops.ISZOps(s.generals).slice(k + 1, s.generals.size)))
@@ -219,7 +234,7 @@ object Implied {
   /** TypeAdapter.getImplicitGeneralTypesOnly: those of exactly this kind (not computed here). */
   @pure def implicitGeneralTypesOnly(r: Resolver, g: Z, kind: Z): ISZ[Z] = {
     val s = state(r, g)
-    val k = ops.ISZOps(s.kinds).indexOf(kind)
+    val k = kindIndex(s.kinds, kind)
     return if (k < s.kinds.size) s.generals(k) else ISZ()
   }
 

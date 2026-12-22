@@ -60,20 +60,22 @@ object Redefinitions {
   /** FeatureUtil.getAllRedefinedFeaturesOf (FeatureAdapter.getAllRedefinedFeatures): the feature and all those it
     * redefines, directly or not; cached (until the feature's caches are cleared) unless one is unresolved. As the
     * pilot's, the cache entry is made first, the redefinitions are forced to be computed again, and a read while it
-    * is being computed sees the set as filled so far. */
-  def allRedefinedFeaturesOf(r: Resolver, f: Z): HashSet[Z] = {
+    * is being computed sees the set as filled so far. The set is a list without duplicates, in the order found
+    * (these sets are short: a list is searched faster than a HashSet, whose elements must be gathered from its
+    * buckets). */
+  def allRedefinedFeaturesOf(r: Resolver, f: Z): ISZ[Z] = {
     r.allRedefinedCache.get(f) match {
       case Some(set) => return set
       case _ =>
     }
-    r.allRedefinedCache.put(f, HashSet.empty[Z])
+    r.allRedefinedCache.put(f, ISZ[Z]())
     if (f >= 0) {
       // forceComputeRedefinitions
       val s = Implied.state(r, f)
       Implied.setState(r, f, s(computeRedefinitions = s.addAllowed))
     }
-    val set = addAllRedefinedFeaturesTo(r = r, f = f, set0 = HashSet.empty, root = f)
-    if (set.contains(Resolver.Proxy)) {
+    val set = addAllRedefinedFeaturesTo(r = r, f = f, set0 = ISZ(), root = f)
+    if (ops.ISZOps(set).contains(Resolver.Proxy)) {
       r.allRedefinedCache.remove(f)
     } else {
       r.allRedefinedCache.put(f, set)
@@ -82,14 +84,14 @@ object Redefinitions {
   }
 
   /** FeatureAdapter.addAllRedefinedFeaturesTo, into the set being computed for root (kept in the cache as it
-    * grows). */
-  def addAllRedefinedFeaturesTo(r: Resolver, f: Z, set0: HashSet[Z], root: Z): HashSet[Z] = {
-    var set = set0 + f
+    * grows; a list without duplicates). */
+  def addAllRedefinedFeaturesTo(r: Resolver, f: Z, set0: ISZ[Z], root: Z): ISZ[Z] = {
+    var set: ISZ[Z] = if (ops.ISZOps(set0).contains(f)) set0 else set0 :+ f
     r.allRedefinedCache.put(root, set)
     if (f < 0) {
       return set // a proxy redefines nothing
     }
-    for (redefined <- redefinedFeaturesWithComputed(r, f) if !set.contains(redefined)) {
+    for (redefined <- redefinedFeaturesWithComputed(r, f) if !ops.ISZOps(set).contains(redefined)) {
       set = addAllRedefinedFeaturesTo(r = r, f = redefined, set0 = set, root = root)
     }
     return set

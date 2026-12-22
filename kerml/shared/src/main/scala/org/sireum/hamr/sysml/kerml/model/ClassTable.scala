@@ -93,7 +93,7 @@ object ClassTable {
     }
     var featureIndex = HashMap.empty[(Z, String), Z]
     for (c <- 0 until nc; f <- classFeatures(c) if stored(c * nf + f) >= s32"0") {
-      featureIndex = featureIndex + (c, features(f).name) ~> stored(c * nf + f).toZ
+      featureIndex = featureIndex + (c, features(f).name) ~> conversions.S32.toZ(stored(c * nf + f))
     }
     return ClassTable(classes = classes, features = features, enums = enums, redefinitions = redefinitions,
       ancestors = anc.toIS, isA = isA.toIS, classFeatures = classFeatures, classIndex = classIndex,
@@ -127,7 +127,7 @@ object ClassTable {
   /** The feature of class c (its own or inherited) that stores the values of class c's feature f: f, or the
     * stored feature that redefines it in c; -1 if f is not a feature of c or a derived feature redefines it
     * in c (nothing is stored). */
-  @strictpure def storedFeature(c: Z, f: Z): Z = stored(c * features.size + f).toZ
+  @strictpure def storedFeature(c: Z, f: Z): Z = conversions.S32.toZ(stored(c * features.size + f))
 
   /** The feature of class c (its own or inherited) with a name, or the stored feature that redefines it in c;
     * None if there is none, or a derived feature redefines it in c. */

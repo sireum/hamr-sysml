@@ -252,7 +252,7 @@ object Evaluation {
     if (typ < 0) {
       return -1
     }
-    for (f <- Inheritance.featureOf(r, typ) if Redefinitions.allRedefinedFeaturesOf(r, f).contains(feature)) {
+    for (f <- Inheritance.featureOf(r, typ) if ops.ISZOps(Redefinitions.allRedefinedFeaturesOf(r, f)).contains(feature)) {
       return f
     }
     return -1
@@ -304,7 +304,7 @@ object Evaluation {
       else if (r.t.isSubclass(c, Cls.LiteralRational)) "ScalarValues::Rational"
       else if (r.t.isSubclass(c, Cls.LiteralInfinity)) "ScalarValues::Positive"
       else ""
-    return if (name == "") -1 else r.exportedElement(Names.toQualifiedName(name).segments)
+    return if (name == "") -1 else r.exportedByName(name)
   }
 
   /** EvaluationUtil.getType: a literal's primitive type, a feature's types, else none. */

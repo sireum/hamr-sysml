@@ -70,27 +70,27 @@ object Ref {
 
   @strictpure def size: Z = cls.size
 
-  @strictpure def classOf(e: Z): Z = cls(e).toZ
+  @strictpure def classOf(e: Z): Z = conversions.S32.toZ(cls(e))
 
-  @strictpure def containerOf(e: Z): Z = container(e).toZ
+  @strictpure def containerOf(e: Z): Z = conversions.S32.toZ(container(e))
 
   /** The children of e for a containment feature, in order. */
   @pure def childrenOf(e: Z, feature: Z): ISZ[Z] = {
     val (lo, hi) = childRange(e, feature)
-    return for (k <- lo until hi) yield children(k).toZ
+    return for (k <- lo until hi) yield conversions.S32.toZ(children(k))
   }
 
   /** The indices in children of e's children for a containment feature: lo until hi (they are grouped by feature in
     * increasing feature index). */
   @pure def childRange(e: Z, feature: Z): (Z, Z) = {
     val f = conversions.Z.toS32(feature)
-    val end = childStart(e + 1).toZ
-    var lo = childStart(e).toZ
-    while (lo < end && containment(children(lo).toZ) < f) {
+    val end = conversions.S32.toZ(childStart(e + 1))
+    var lo = conversions.S32.toZ(childStart(e))
+    while (lo < end && containment(conversions.S32.toZ(children(lo))) < f) {
       lo = lo + 1
     }
     var hi = lo
-    while (hi < end && containment(children(hi).toZ) == f) {
+    while (hi < end && containment(conversions.S32.toZ(children(hi))) == f) {
       hi = hi + 1
     }
     return (lo, hi)
@@ -99,11 +99,14 @@ object Ref {
   /** The first child of e for a containment feature, or -1. */
   @pure def firstChildOf(e: Z, feature: Z): Z = {
     val f = conversions.Z.toS32(feature)
-    for (k <- childStart(e).toZ until childStart(e + 1).toZ) {
+    var k = conversions.S32.toZ(childStart(e))
+    val end = conversions.S32.toZ(childStart(e + 1))
+    while (k < end) {
       val c = children(k)
-      if (containment(c.toZ) == f) {
-        return c.toZ
+      if (containment(conversions.S32.toZ(c)) == f) {
+        return conversions.S32.toZ(c)
       }
+      k = k + 1
     }
     return -1
   }
@@ -111,8 +114,8 @@ object Ref {
   /** The index in values of e's first value for a feature, or -1. */
   @pure def valueIndex(e: Z, feature: Z): Z = {
     val f = conversions.Z.toS32(feature)
-    var k = valueStart(e).toZ
-    val end = valueStart(e + 1).toZ
+    var k = conversions.S32.toZ(valueStart(e))
+    val end = conversions.S32.toZ(valueStart(e + 1))
     while (k < end) {
       if (valueFeature(k) == f) {
         return k
@@ -132,7 +135,7 @@ object Ref {
   @pure def valuesOf(e: Z, feature: Z): ISZ[Value] = {
     val f = conversions.Z.toS32(feature)
     var r = ISZ[Value]()
-    for (k <- valueStart(e).toZ until valueStart(e + 1).toZ) {
+    for (k <- conversions.S32.toZ(valueStart(e)) until conversions.S32.toZ(valueStart(e + 1))) {
       if (valueFeature(k) == f) {
         r = r :+ values(k)
       }
@@ -203,14 +206,14 @@ object Ref {
   /** The position of e's first value for a feature, as (offset, length), if it was written. */
   @pure def valuePos(e: Z, feature: Z): Option[(Z, Z)] = {
     val k = valueIndex(e, feature)
-    return if (k < 0) None() else Some((valueOffset(k).toZ, valueLength(k).toZ))
+    return if (k < 0) None() else Some((conversions.S32.toZ(valueOffset(k)), conversions.S32.toZ(valueLength(k))))
   }
 
   /** The index in refs of e's first reference for a feature, or -1. */
   @pure def refIndex(e: Z, feature: Z): Z = {
     val f = conversions.Z.toS32(feature)
-    var k = refStart(e).toZ
-    val end = refStart(e + 1).toZ
+    var k = conversions.S32.toZ(refStart(e))
+    val end = conversions.S32.toZ(refStart(e + 1))
     while (k < end) {
       if (refFeature(k) == f) {
         return k
@@ -230,7 +233,7 @@ object Ref {
   @pure def refsOf(e: Z, feature: Z): ISZ[Ref] = {
     val f = conversions.Z.toS32(feature)
     var r = ISZ[Ref]()
-    for (k <- refStart(e).toZ until refStart(e + 1).toZ) {
+    for (k <- conversions.S32.toZ(refStart(e)) until conversions.S32.toZ(refStart(e + 1))) {
       if (refFeature(k) == f) {
         r = r :+ refs(k)
       }

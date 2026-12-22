@@ -20,7 +20,8 @@ object IdMap {
   }
 }
 
-/** A map from small non-negative numbers (element or reference numbers, which are dense) to values: arrays indexed
+/** A map from small non-negative numbers (element or reference numbers, which are dense) to values (a negative
+  * number is never in it; putting one halts): arrays indexed
   * by the number, in chunks of IdMap.chunkSize numbers, each made when a number in it is first put (an empty array
   * until then). Lookup and update take constant time, where updating an immutable HashMap copies its buckets (so
   * filling one entry by entry takes quadratic time), and no array is ever copied: the index of chunks is made with
@@ -28,8 +29,11 @@ object IdMap {
   * without the copy that assigning an array held in a local would make; it copies the chunks too). */
 @record class IdMap[@imm V](var data: MSZ[MSZ[Option[V]]]) {
 
-  /** n's value, if any. */
+  /** n's value, if any (none for a negative n). */
   @pure def get(n: Z): Option[V] = {
+    if (n < 0) {
+      return None()
+    }
     val c = n / IdMap.chunkSize
     if (c < data.size && data(c).size > 0) {
       return data(c)(n % IdMap.chunkSize)
@@ -42,8 +46,11 @@ object IdMap {
     return get(n).nonEmpty
   }
 
-  /** Sets n's value. */
+  /** Sets n's value; n must not be negative. */
   def put(n: Z, v: V): Unit = {
+    if (n < 0) {
+      halt(st"IdMap.put: negative number $n".render)
+    }
     val c = n / IdMap.chunkSize
     if (c >= data.size) {
       data = data ++ MSZ.create[MSZ[Option[V]]](IdMap.chunks((c + 1) * IdMap.chunkSize * 2) - data.size, MSZ())
@@ -54,10 +61,10 @@ object IdMap {
     data(c)(n % IdMap.chunkSize) = Some(v)
   }
 
-  /** Removes n's value, if any. */
+  /** Removes n's value, if any (nothing for a negative n). */
   def remove(n: Z): Unit = {
     val c = n / IdMap.chunkSize
-    if (c < data.size && data(c).size > 0) {
+    if (n >= 0 && c < data.size && data(c).size > 0) {
       data(c)(n % IdMap.chunkSize) = None()
     }
   }
@@ -72,17 +79,20 @@ object IdSet {
 }
 
 /** A set of small non-negative numbers (element or reference numbers): arrays of flags indexed by the number, in
-  * chunks, as IdMap. */
+  * chunks, as IdMap (a negative number is never in it; adding one halts). */
 @record class IdSet(var data: MSZ[MSZ[B]]) {
 
-  /** Whether n is in the set. */
+  /** Whether n is in the set (never a negative n). */
   @pure def contains(n: Z): B = {
     val c = n / IdMap.chunkSize
-    return c < data.size && data(c).size > 0 && data(c)(n % IdMap.chunkSize)
+    return n >= 0 && c < data.size && data(c).size > 0 && data(c)(n % IdMap.chunkSize)
   }
 
-  /** Adds n. */
+  /** Adds n; n must not be negative. */
   def add(n: Z): Unit = {
+    if (n < 0) {
+      halt(st"IdSet.add: negative number $n".render)
+    }
     val c = n / IdMap.chunkSize
     if (c >= data.size) {
       data = data ++ MSZ.create[MSZ[B]](IdMap.chunks((c + 1) * IdMap.chunkSize * 2) - data.size, MSZ())
@@ -93,10 +103,10 @@ object IdSet {
     data(c)(n % IdMap.chunkSize) = T
   }
 
-  /** Removes n, if it is in the set. */
+  /** Removes n, if it is in the set (nothing for a negative n). */
   def remove(n: Z): Unit = {
     val c = n / IdMap.chunkSize
-    if (c < data.size && data(c).size > 0) {
+    if (n >= 0 && c < data.size && data(c).size > 0) {
       data(c)(n % IdMap.chunkSize) = F
     }
   }

@@ -1107,6 +1107,51 @@ build); aggregate counts are reported besides.
    basic accessors. The mutable structures (`IdMap`, `IdSet`, `HashMapBuilder`) are small enough to be given
    contracts and proved with Logika.
 
+   **Speed, second round (2026-12-21).** After Codex's review (round 15), each change measured and profiled:
+   - Fixes from the review: `Inheritance.addAllUnique` decided by list sizes whether to search (its test
+     `acc.size * xs.size <= 64` held whenever acc was empty, leaving `typesOf` quadratic), and the loops that
+     added one element at a time now collect and add once; `IdMap` and `IdSet` never hold a negative number
+     (reading one finds nothing; putting one halts).
+   - The library prepared once (`Prepared`, hamr-sysml-kerml; `PreparedLibrary`, hamr-sysml-pilot): every set
+     of a listing begins with the same 94 library files, and each set recomputed their tables (each element's
+     file and class, each reference's owner and feature, about 8% of the time) and their exported names
+     (`exportedElement`'s index and `exportsOf`, about 7%). `Model.createAfter` shares the library's tables and
+     computes the set's own; `Resolver.createWith` reads the library's names from it while no declared name
+     of a library element has been set or cleared (`Resolver.libNamesValid`, from `Model.libValueEdited`; it
+     happens only when the library's own files are resolved, a transition's payload parameter taking its
+     accepter parameter's name), and otherwise builds them as before. This is the shape a language server and a
+     library shipped in `sireum.jar` need: the library's files and what is computed from them alone, prepared
+     once.
+   - A return from the body of a `for` loop compiles to a Scala non-local return, an exception; where the JIT
+     does not inline the loop it is thrown and caught, and it took 11% of resolution (`Model.childrenOf`'s cache
+     lookup alone 8%). The hot loops are `while` loops now (`Model`'s reads of edits and caches,
+     `ElementFile.firstChildOf`, `Implied.kindIndex`, `Implied.libraryType`). The runtime's `ISZOps.contains`
+     and `indexOf` have the same form.
+   - `.toZ` on an `S32` goes through `BigInt`; `conversions.S32.toZ` does not. The model's reads use the
+     latter (a quarter of `Model.classOf`'s time).
+   - `Resolver.refValue` reads a loaded element's first reference in its file in place, without the two
+     lists `refsOf` and `refNumbers` made; library names are parsed and looked up once
+     (`Resolver.exportedByName`); `Naming`'s dispatch for effective names is a table by class
+     (`Naming.nameClasses`); `Scopes.checkElementName` compares a member's name with the target's segment
+     before making its qualified name; the features all redefined features are lists, not `HashSet`s (short
+     lists, whose elements a `HashSet` gathers from its buckets), and `removeRedefinedFeatures` checks them
+     with the scratch set.
+
+   | Set | pilot | first round | now |
+   |---|---|---|---|
+   | library | 4.4 s | 8.8 s | 6.4 s |
+   | KerML examples | 1.0 s | 1.3 s | 0.9 s |
+   | SysML examples | 8.0 s | 13.7 s | 7.9 s |
+   | HAMR code generator models | 6.1 s | 7.8 s | 4.0 s |
+   | HAMR front end models | 9.2 s | 16.7 s | 9.1 s |
+
+   The port now matches or beats the pilot except on the library (1.5 times). These times were taken while
+   another process used several cores (load average 5 to 8), so they are high if anything; the CPU profile
+   under `resolveFile` fell from 22,165 samples to 13,725. The profile is again spread over the basic accessors
+   (`Model.classOf` 9%, `IdMap.get` 5%, `Model.value`, `ElementFile.valueIndex`, `ClassTable.isSubclass` 4%
+   each). Next: fewer calls to them (per-feature value index, Codex's item 3), the library resolved once
+   (below), and parallel sets.
+
 **The library, resolved once.** Reusing a resolved library across models (D4, D11) needs a contract: an
 immutable baseline (the library's files, links and caches as resolved on its own) and resolver-local state for
 everything a model's resolution adds or changes in library elements' caches. It is accepted only after runs

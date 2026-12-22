@@ -30,7 +30,7 @@
 package org.sireum.hamr.sysml.pilot.resolve
 
 import org.sireum._
-import org.sireum.hamr.sysml.kerml.model.{ClassTable, HashMapBuilder, IdMap, IdSet, Model, Ref}
+import org.sireum.hamr.sysml.kerml.model.{ClassTable, ElementFile, HashMapBuilder, IdMap, IdSet, Model, Prepared, Ref}
 import org.sireum.hamr.sysml.pilot.metamodel.Metamodel
 
 object Resolver {
@@ -55,30 +55,31 @@ object Resolver {
     * already (it is one per process, and loads it when a namespace of the library is first searched; after that it
     * gives it for every file, the library's or not). */
   @pure def create(md: Model, index: Option[LibraryIndex], indexLoaded: B): Resolver = {
-    var owners = ISZ[Z]()
-    var features = ISZ[Z]()
-    for (k <- md.files.indices) {
-      val f = md.files(k)
-      val owner = MSZ.create(f.refs.size, 0)
-      for (e <- 0 until f.size; j <- f.refStart(e).toZ until f.refStart(e + 1).toZ) {
-        owner(j) = md.fileStart(k) + e
-      }
-      val ownerIS: ISZ[Z] = owner.toIS
-      val featureIS: ISZ[Z] = for (x <- f.refFeature) yield x.toZ
-      owners = owners ++ ownerIS
-      features = features ++ featureIS
+    return createWith(md = md, lib = None(), index = index, indexLoaded = indexLoaded)
+  }
+
+  /** A resolver for md, as create, whose files begin with those lib was prepared from (md was created after lib's
+    * tables): their exported names are lib's, unless a declared name of one of their elements was set or cleared
+    * by then (libNamesValid). */
+  @pure def createWith(md: Model, lib: Option[PreparedLibrary], index: Option[LibraryIndex], indexLoaded: B): Resolver = {
+    lib match {
+      case Some(l) if l.tables.files.size != md.lib.files.size || l.tables.elements != md.lib.elements =>
+        halt("the model was not created after the prepared library's tables")
+      case _ =>
     }
     // the maps by element number have room for the loaded elements, those by reference number for the references
+    // (whose owners and features the model has: md.refOwnerOf, md.refFeatureOf)
     val n = md.size
-    return Resolver(md = md, index = index, inLibrary = for (f <- md.files) yield LibraryIndex.appliesTo(f.uri),
-      refOwner = owners, refFeature = features,
-      links = MSZ.create(owners.size, Unresolved), failedAt = MSZ.create(owners.size, 0), visited = IdSet.create(n),
+    val refs = md.refCount
+    return Resolver(md = md, lib = lib, index = index, inLibrary = for (f <- md.files) yield LibraryIndex.appliesTo(f.uri),
+      links = MSZ.create(refs, Unresolved), failedAt = MSZ.create(refs, 0), visited = IdSet.create(n),
       scratch = IdSet.create(n),
-      cycled = IdSet.create(owners.size), exports = MSZ.create(md.files.size, None()),
+      cycled = IdSet.create(refs), exports = MSZ.create(md.files.size, None()),
       effectiveNames = IdMap.create(n), effectiveShortNames = IdMap.create(n), indexLoaded = indexLoaded,
-      implied = IdMap.create(n), qnIndex = None(), nonPrivateCache = IdMap.create(n), inheritedCache = IdMap.create(n),
+      implied = IdMap.create(n), qnIndex = None(), qnFrom = 0,
+      exportedNames = HashMapBuilder.create(0), nonPrivateCache = IdMap.create(n), inheritedCache = IdMap.create(n),
       redefinedByTypeCache = IdMap.create(n), featureMembershipCache = IdMap.create(n), cycles = 0,
-      transformed = IdSet.create(n), linkDepth = 0, resolving = IdSet.create(owners.size), typesCache = IdMap.create(n),
+      transformed = IdSet.create(n), linkDepth = 0, resolving = IdSet.create(refs), typesCache = IdMap.create(n),
       allRedefinedCache = IdMap.create(n), featuring = IdMap.create(n), mayTimeVaryCache = IdMap.create(n),
       bindings = IdMap.create(n), computingTransitionLinks = IdSet.create(n), metaclassFeatures = IdMap.create(n),
       baseTypesBlocked = IdSet.create(n), evalErrors = ISZ(), boundValues = IdMap.create(n),
@@ -91,10 +92,12 @@ object Resolver {
   * Unresolved, Failed, Resolving, or the element it resolved to) and, for a failed one, the count of its file's
   * changes when it failed (failedAt: md.changes), the scope provider's set of visited elements
   * (KerMLScopeProvider.visited: memberships, imports, specializations and the like skipped while they are being
-  * resolved), each file's exported top-level names, and the features' effective names computed from their naming
-  * features (FeatureAdapter's cache); the nesting of resolutions and, past Xtext's limit, the references being
-  * resolved (LazyLinkingResource's cyclic linking detection), with the cyclic resolutions met; the adapters'
-  * caches and implied general types (and features' types and all redefined features), the features' implicit
+  * resolved), each file's exported top-level names (exports) and the first element with each qualified name
+  * (qnIndex, of the files from qnFrom on: those of a prepared library, lib, come first and are read from it while
+  * libNamesValid; exportedNames, what names as written found there), and the features' effective names computed
+  * from their naming features (FeatureAdapter's cache); the nesting of resolutions and, past Xtext's limit, the
+  * references being resolved (LazyLinkingResource's cyclic linking detection), with the cyclic resolutions met; the
+  * adapters' caches and implied general types (and features' types and all redefined features), the features' implicit
   * featuring types, the types' implicit binding connectors (bindings: member ones, then feature ones), the
   * transitions computing their link connectors, the elements' metaclass features (ElementAdapter.metaclassFeature),
   * the types computing their base types (TypeAdapter.isGetBaseTypes, inverted), what the evaluator could not do
@@ -102,12 +105,12 @@ object Resolver {
   * expression already in the model (boundValues: the pilot moves the expression into the feature value), its true and
   * false literals (booleanLiterals: one each), and the elements transformed. What is kept by element or reference
   * number is in an IdMap or IdSet (arrays indexed by the number), so that it is updated in place; scratch is a set
-  * that a computation may use and must leave empty (Inheritance.addAllUnique). */
+  * that a computation may use while it calls nothing else, and must leave empty (Inheritance.addAllUnique and
+  * removeRedefinedFeatures). */
 @record class Resolver(val md: Model,
+                       val lib: Option[PreparedLibrary],
                        val index: Option[LibraryIndex],
                        val inLibrary: ISZ[B],
-                       val refOwner: ISZ[Z],
-                       val refFeature: ISZ[Z],
                        val links: MSZ[Z],
                        val failedAt: MSZ[Z],
                        val visited: IdSet,
@@ -119,6 +122,8 @@ object Resolver {
                        var indexLoaded: B,
                        val implied: IdMap[ImpliedState],
                        var qnIndex: Option[HashMap[ISZ[String], Z]],
+                       var qnFrom: Z,
+                       val exportedNames: HashMapBuilder[String, Z],
                        val nonPrivateCache: IdMap[ISZ[Z]],
                        val inheritedCache: IdMap[ISZ[Z]],
                        val redefinedByTypeCache: IdMap[ISZ[Z]],
@@ -128,7 +133,7 @@ object Resolver {
                        var linkDepth: Z,
                        val resolving: IdSet,
                        val typesCache: IdMap[ISZ[Z]],
-                       val allRedefinedCache: IdMap[HashSet[Z]],
+                       val allRedefinedCache: IdMap[ISZ[Z]],
                        val featuring: IdMap[ISZ[Z]],
                        val mayTimeVaryCache: IdMap[B],
                        val bindings: IdMap[(ISZ[Z], ISZ[Z])],
@@ -194,11 +199,25 @@ object Resolver {
     return if (sf >= 0 && md.refsOf(g, sf).nonEmpty) Resolver.Proxy else -1
   }
 
-  /** The first element g's reference feature refers to, resolved; -1 if none. */
+  /** The first element g's reference feature refers to, resolved; -1 if none. A loaded element's references, unless
+    * they were set, are read in its file in place (no list is made). */
   def refValue(g: Z, feature: Z): Z = {
     val sf = t.storedFeature(md.classOf(g), feature)
     if (sf < 0) {
       return -1
+    }
+    if (g < md.loaded && !md.isRefEdited(g, sf)) {
+      // the file's first reference, read in place
+      val k = md.fileOf(g)
+      val f = md.files(k)
+      val j = f.refIndex(g - md.fileStart(k), sf)
+      if (j < 0) {
+        return -1
+      }
+      f.refs(j) match {
+        case r: Ref.Known => return md.fileStart(k) + r.target
+        case _ => return link(md.refStart(k) + j)
+      }
     }
     val rs = md.refsOf(g, sf)
     if (rs.isEmpty) {
@@ -251,7 +270,7 @@ object Resolver {
       resolving.add(n)
     }
     links(n) = Resolver.Resolving
-    val target = Scopes.linkedObject(r = this, context = refOwner(n), feature = refFeature(n), spelling = spelling)
+    val target = Scopes.linkedObject(r = this, context = md.refOwnerOf(n), feature = md.refFeatureOf(n), spelling = spelling)
     if (tracked) {
       resolving.remove(n)
     }
@@ -262,7 +281,7 @@ object Resolver {
       return -1
     }
     // the linked object must be of the reference's type
-    if (target < 0 || !t.isSubclass(md.classOf(target), t.features(refFeature(n)).typ)) {
+    if (target < 0 || !t.isSubclass(md.classOf(target), t.features(md.refFeatureOf(n)).typ)) {
       if (links(n) < 0) {
         fail(n)
       }
@@ -309,8 +328,10 @@ object Resolver {
     * containment pre-order (what KerMLLibraryProvider finds among the exported objects); -1 if none. */
   def exportedElement(segments: ISZ[String]): Z = {
     if (qnIndex.isEmpty) {
-      val m = HashMapBuilder.create[ISZ[String], Z](md.loaded)
-      for (k <- md.files.indices) {
+      // the names of the files after the prepared library's, if its own are still valid (they come first)
+      qnFrom = if (libNamesValid) md.lib.files.size else 0
+      val m = HashMapBuilder.create[ISZ[String], Z](md.loaded - md.fileStart(qnFrom))
+      for (k <- qnFrom until md.files.size) {
         val f = md.files(k)
         val start = md.fileStart(k)
         // nearest(i): the qualified name of i or of its nearest named container
@@ -334,7 +355,42 @@ object Resolver {
       }
       qnIndex = Some(m.build)
     }
+    if (qnFrom > 0) {
+      lib.get.qnIndex.get(segments) match {
+        case Some(g) => return g
+        case _ =>
+      }
+    }
     return qnIndex.get.get(segments).getOrElse(-1)
+  }
+
+  /** exportedElement of a qualified name as written (Names.toQualifiedName), each name parsed and looked up once
+    * (exportedNames: the index does not change once made). */
+  def exportedByName(name: String): Z = {
+    exportedNames.get(name) match {
+      case Some(e) => return e
+      case _ =>
+    }
+    val e = exportedElement(Names.toQualifiedName(name).segments)
+    exportedNames.put(name, e)
+    return e
+  }
+
+  /** Whether the names exported by the prepared library's files (lib) are those computed when it was prepared: no
+    * declared name of one of their elements was set or cleared since. */
+  @pure def libNamesValid: B = {
+    if (lib.isEmpty) {
+      return F
+    }
+    val edited = md.libValueEdited
+    for (i <- 0 until edited.size) {
+      val g = edited.data(i)
+      val sf = t.storedFeature(md.classOf(g), org.sireum.hamr.sysml.pilot.metamodel.Feat.Element_declaredName)
+      if (sf >= 0 && md.isValueEdited(g, sf)) {
+        return F
+      }
+    }
+    return T
   }
 
   /** The exported elements of file k with a one-segment qualified name, by name, in containment pre-order (what
@@ -344,6 +400,11 @@ object Resolver {
     exports(k) match {
       case Some(m) => return m
       case _ =>
+    }
+    if (k < md.lib.files.size && libNamesValid) {
+      val pm = lib.get.exports(k)
+      exports(k) = Some(pm)
+      return pm
     }
     val f = md.files(k)
     val start = md.fileStart(k)
@@ -372,3 +433,24 @@ object Resolver {
     return r
   }
 }
+
+object PreparedLibrary {
+
+  /** The library's files (in the order every set loads them first), prepared: their tables, and the names they
+    * export, read from the files as loaded. */
+  def create(files: ISZ[ElementFile], isSysML: ISZ[B]): PreparedLibrary = {
+    val tables = Prepared.create(files, isSysML)
+    val r = Resolver.create(Model.createAfter(tables, ISZ(), ISZ()), None(), F)
+    r.exportedElement(ISZ())
+    val exports: ISZ[HashMap[String, ISZ[Z]]] = for (k <- files.indices) yield r.exportsOf(k)
+    return PreparedLibrary(tables = tables, qnIndex = r.qnIndex.get, exports = exports)
+  }
+}
+
+/** The library's files prepared once, for the resolution of every set of files that begins with them
+  * (Resolver.createWith; its model created after tables, Model.createAfter): their tables (Prepared), the first
+  * element with each qualified name (Resolver.exportedElement's index) and, by file, the elements exported with a
+  * one-segment name (Resolver.exportsOf), as the files were loaded. */
+@datatype class PreparedLibrary(val tables: Prepared,
+                                val qnIndex: HashMap[ISZ[String], Z],
+                                val exports: ISZ[HashMap[String, ISZ[Z]]])

@@ -4,59 +4,125 @@ package org.sireum.hamr.sysml.kerml.model
 import org.sireum._
 import org.sireum.S32._
 
+object Prepared {
+
+  /** The tables of files, in order, numbered from element 0 and reference 0 (file k's element i is element
+    * fileStart(k) + i; its reference j, reference refStart(k) + j). */
+  @pure def create(files: ISZ[ElementFile], isSysML: ISZ[B]): Prepared = {
+    val starts = MSZ.create[Z](files.size + 1, 0)
+    val refStarts = MSZ.create[Z](files.size + 1, 0)
+    for (k <- files.indices) {
+      starts(k + 1) = starts(k) + files(k).size
+      refStarts(k + 1) = refStarts(k) + files(k).refs.size
+    }
+    val total = starts(files.size)
+    val refTotal = refStarts(files.size)
+    val fileOfElement = MSZ.create(total, s32"0")
+    val clsOfElement = MSZ.create(total, s32"0")
+    val owner = MSZ.create(refTotal, s32"0")
+    val feature = MSZ.create(refTotal, s32"0")
+    for (k <- files.indices) {
+      val kk = conversions.Z.toS32(k)
+      val f = files(k)
+      val start = starts(k)
+      val refStart = refStarts(k)
+      var i: Z = 0
+      while (i < f.size) {
+        fileOfElement(start + i) = kk
+        clsOfElement(start + i) = f.cls(i)
+        val g = conversions.Z.toS32(start + i)
+        var j = conversions.S32.toZ(f.refStart(i))
+        val end = conversions.S32.toZ(f.refStart(i + 1))
+        while (j < end) {
+          owner(refStart + j) = g
+          feature(refStart + j) = f.refFeature(j)
+          j = j + 1
+        }
+        i = i + 1
+      }
+    }
+    return Prepared(files = files, isSysML = isSysML, fileStart = starts.toIS, refStart = refStarts.toIS,
+      elements = total, refs = refTotal, elementFile = fileOfElement.toIS, elementCls = clsOfElement.toIS,
+      refOwner = owner.toIS, refFeature = feature.toIS)
+  }
+
+  /** The tables of no files. */
+  @strictpure def empty: Prepared = Prepared(files = ISZ(), isSysML = ISZ(), fileStart = ISZ(0), refStart = ISZ(0),
+    elements = 0, refs = 0, elementFile = ISZ(), elementCls = ISZ(), refOwner = ISZ(), refFeature = ISZ())
+}
+
+/** The tables, by element and by reference number, of a sequence of loaded files (elements and refs of them):
+  * each element's file and class,
+  * each reference's owner (an element number) and feature, numbered from 0 as files' elements are (fileStart) and
+  * references (refStart). They depend on the files alone, which never change: prepared once, they are shared by
+  * every model whose files begin with these (Model.createAfter; the library's, the same in every set), which then
+  * computes tables only for its own files. */
+@datatype class Prepared(val files: ISZ[ElementFile],
+                         val isSysML: ISZ[B],
+                         val fileStart: ISZ[Z],
+                         val refStart: ISZ[Z],
+                         val elements: Z,
+                         val refs: Z,
+                         val elementFile: ISZ[S32],
+                         val elementCls: ISZ[S32],
+                         val refOwner: ISZ[S32],
+                         val refFeature: ISZ[S32])
+
 object Model {
 
   /** The model of loaded files, in the order given (the library's first), each SysML or not (KerML), as it was
     * loaded: file k's element i is element fileStart(k) + i. */
   @pure def create(files: ISZ[ElementFile], isSysML: ISZ[B]): Model = {
-    var starts = ISZ[Z](0)
-    var refStarts = ISZ[Z](0)
-    for (f <- files) {
-      starts = starts :+ (starts(starts.size - 1) + f.size)
-      refStarts = refStarts :+ (refStarts(refStarts.size - 1) + f.refs.size)
-    }
-    val total = starts(starts.size - 1)
-    val fileOfLoaded = MSZ.create(total, s32"0")
-    val clsOfLoaded = MSZ.create(total, s32"0")
-    for (k <- files.indices) {
-      val kk = conversions.Z.toS32(k)
-      val f = files(k)
-      val start = starts(k)
-      for (i <- 0 until f.size) {
-        fileOfLoaded(start + i) = kk
-        clsOfLoaded(start + i) = f.cls(i)
-      }
-    }
+    return createAfter(Prepared.empty, files, isSysML)
+  }
+
+  // (Loops that return from their body are while loops here: a return from a for loop's body is an exception on
+  // the JVM, which a hot read cannot afford.)
+
+  /** The model of the files lib was prepared from (first) and then of files, in the order given, each SysML or not
+    * (KerML), as it was loaded: file k's element i is element fileStart(k) + i. Tables are computed for files alone
+    * (lib's are shared). */
+  @pure def createAfter(lib: Prepared, files: ISZ[ElementFile], isSysML: ISZ[B]): Model = {
+    val own = Prepared.create(files, isSysML)
+    val starts: ISZ[Z] = lib.fileStart ++ (for (k <- 1 until own.fileStart.size) yield lib.elements + own.fileStart(k))
+    val refStarts: ISZ[Z] = lib.refStart ++ (for (k <- 1 until own.refStart.size) yield lib.refs + own.refStart(k))
+    val total = lib.elements + own.elements
+    val allFiles = lib.files ++ files
     return Model(
-      files = files,
-      isSysML = isSysML,
+      files = allFiles,
+      // (++ on an empty B sequence fails: its boxer is not B's)
+      isSysML = if (lib.isSysML.isEmpty) isSysML else lib.isSysML ++ isSysML,
       fileStart = starts,
       refStart = refStarts,
       loaded = total,
-      loadedFile = fileOfLoaded.toIS,
-      loadedCls = clsOfLoaded.toIS,
+      lib = lib,
+      own = own,
       newCls = Buffer.create(),
       newContainer = Buffer.create(),
       newContainment = Buffer.create(),
       newFile = Buffer.create(),
+      libValueEdited = Buffer.create(),
       edited = Buffer(MSZ.create(total, F), total),
       childEdits = IdMap.create(total),
       valueEdits = IdMap.create(total),
       refEdits = IdMap.create(total),
       childCache = IdMap.create(total),
-      changes = MSZ.create(files.size, 0))
+      changes = MSZ.create(allFiles.size, 0))
   }
 }
 
 /** The elements of a set of loaded files, numbered as one, and the changes made to them after loading.
   *
-  * Element g < loaded is element g - fileStart(k) of file k (k = loadedFile(g)), of class loadedCls(g); elements created later (by resolution) are numbered
+  * Element g < loaded is element g - fileStart(k) of file k; its file and class, and each reference's owner and
+  * feature, are in the tables of lib (the files it was prepared from, first, which other models may share) and own
+  * (the others, numbered from 0 there). Elements created later (by resolution) are numbered
   * from loaded on, in the order created, and belong to a file (contained in it) or to none (held outside the
   * model, as the pilot's adapters hold implied elements). Changes to elements (a child inserted, a value set or
   * cleared, the references of a feature set) are kept here, by element (IdMap), beside the files, which never change; every accessor reads through
   * them. edited(g) says whether g has any change, so that an unchanged element costs no lookup. childCache keeps
   * the children read by feature (childrenOf) and lists computed from them (childDerived), until a child is
-  * inserted.
+  * inserted. libValueEdited lists the elements of lib's files whose values were set or cleared (so that what was
+  * computed from lib's files alone can be checked).
   *
   * changes(k) counts the changes to file k's contents: a child added to an element in the file, or a value or the
   * references of a feature of one set to something else. An element is in a file once it is contained in one of
@@ -72,12 +138,13 @@ object Model {
                     val fileStart: ISZ[Z],
                     val refStart: ISZ[Z],
                     val loaded: Z,
-                    val loadedFile: ISZ[S32],
-                    val loadedCls: ISZ[S32],
+                    val lib: Prepared,
+                    val own: Prepared,
                     val newCls: Buffer[S32],
                     val newContainer: Buffer[Z],
                     val newContainment: Buffer[Z],
                     val newFile: Buffer[Z],
+                    val libValueEdited: Buffer[Z],
                     val edited: Buffer[B],
                     val childEdits: IdMap[ISZ[Z]],
                     val valueEdits: IdMap[ISZ[(Z, Option[Value])]],
@@ -89,12 +156,15 @@ object Model {
     return loaded + newCls.size
   }
 
-  /** The file of a loaded element (loadedFile), or of a created one (-1 if it is held outside the model). */
+  /** The file of a loaded element (lib's or own's tables), or of a created one (-1 if it is held outside the
+    * model). */
   @pure def fileOf(g: Z): Z = {
     if (g >= loaded) {
       return newFile.data(g - loaded)
     }
-    return loadedFile(g).toZ
+    val n = lib.elements
+    return if (g < n) conversions.S32.toZ(lib.elementFile(g))
+    else lib.files.size + conversions.S32.toZ(own.elementFile(g - n))
   }
 
   /** The element number of file k's element i. */
@@ -102,9 +172,25 @@ object Model {
 
   @pure def classOf(g: Z): Z = {
     if (g >= loaded) {
-      return newCls.data(g - loaded).toZ
+      return conversions.S32.toZ(newCls.data(g - loaded))
     }
-    return loadedCls(g).toZ
+    val n = lib.elements
+    return if (g < n) conversions.S32.toZ(lib.elementCls(g)) else conversions.S32.toZ(own.elementCls(g - n))
+  }
+
+  /** The number of references written in the files. */
+  @strictpure def refCount: Z = lib.refs + own.refs
+
+  /** The element holding the reference with a reference number. */
+  @pure def refOwnerOf(n: Z): Z = {
+    val m = lib.refs
+    return if (n < m) conversions.S32.toZ(lib.refOwner(n)) else lib.elements + conversions.S32.toZ(own.refOwner(n - m))
+  }
+
+  /** The feature of the reference with a reference number. */
+  @pure def refFeatureOf(n: Z): Z = {
+    val m = lib.refs
+    return if (n < m) conversions.S32.toZ(lib.refFeature(n)) else conversions.S32.toZ(own.refFeature(n - m))
   }
 
   /** g's container, or -1 (a file's root; an element created and not added to anything). */
@@ -113,7 +199,7 @@ object Model {
       return newContainer.data(g - loaded)
     }
     val k = fileOf(g)
-    val c = files(k).container(g - fileStart(k)).toZ
+    val c = conversions.S32.toZ(files(k).container(g - fileStart(k)))
     return if (c < 0) -1 else fileStart(k) + c
   }
 
@@ -123,7 +209,7 @@ object Model {
       return newContainment.data(g - loaded)
     }
     val k = fileOf(g)
-    return files(k).containment(g - fileStart(k)).toZ
+    return conversions.S32.toZ(files(k).containment(g - fileStart(k)))
   }
 
   /** g's children, all features, in order (grouped by feature). */
@@ -141,15 +227,21 @@ object Model {
     val f = files(k)
     val i = g - fileStart(k)
     val start = fileStart(k)
-    return for (j <- f.childStart(i).toZ until f.childStart(i + 1).toZ) yield start + f.children(j).toZ
+    return for (j <- conversions.S32.toZ(f.childStart(i)) until conversions.S32.toZ(f.childStart(i + 1))) yield
+      start + conversions.S32.toZ(f.children(j))
   }
 
   /** g's children for a containment feature, in order: kept in childCache until a child is inserted into g. */
   def childrenOf(g: Z, feature: Z): ISZ[Z] = {
     val cached: ISZ[(Z, ISZ[Z])] = childCache.get(g) match {
       case Some(es) =>
-        for (e <- es if e._1 == feature) {
-          return e._2
+        // (a while loop: a return from a for loop's body is an exception on the JVM)
+        var i: Z = 0
+        while (i < es.size) {
+          if (es(i)._1 == feature) {
+            return es(i)._2
+          }
+          i = i + 1
         }
         es
       case _ => ISZ()
@@ -165,8 +257,12 @@ object Model {
   @pure def childDerived(g: Z, key: Z): Option[ISZ[Z]] = {
     childCache.get(g) match {
       case Some(es) =>
-        for (e <- es if e._1 == key) {
-          return Some(e._2)
+        var i: Z = 0
+        while (i < es.size) {
+          if (es(i)._1 == key) {
+            return Some(es(i)._2)
+          }
+          i = i + 1
         }
       case _ =>
     }
@@ -192,7 +288,7 @@ object Model {
       val start = fileStart(k)
       val f = files(k)
       val (lo, hi) = f.childRange(g - start, feature)
-      return for (j <- lo until hi) yield start + f.children(j).toZ
+      return for (j <- lo until hi) yield start + conversions.S32.toZ(f.children(j))
     }
     return for (c <- children(g) if containmentOf(c) == feature) yield c
   }
@@ -202,8 +298,12 @@ object Model {
     if (edited.data(g)) {
       valueEdits.get(g) match {
         case Some(vs) =>
-          for (v <- vs if v._1 == feature) {
-            return v._2
+          var i: Z = 0
+          while (i < vs.size) {
+            if (vs(i)._1 == feature) {
+              return vs(i)._2
+            }
+            i = i + 1
           }
         case _ =>
       }
@@ -220,11 +320,15 @@ object Model {
     if (edited.data(g)) {
       valueEdits.get(g) match {
         case Some(vs) =>
-          for (v <- vs if v._1 == feature) {
-            v._2 match {
-              case Some(x) => return ISZ(x)
-              case _ => return ISZ()
+          var i: Z = 0
+          while (i < vs.size) {
+            if (vs(i)._1 == feature) {
+              vs(i)._2 match {
+                case Some(x) => return ISZ(x)
+                case _ => return ISZ()
+              }
             }
+            i = i + 1
           }
         case _ =>
       }
@@ -241,8 +345,12 @@ object Model {
     if (edited.data(g)) {
       refEdits.get(g) match {
         case Some(rs) =>
-          for (r <- rs if r._1 == feature) {
-            return r._2
+          var i: Z = 0
+          while (i < rs.size) {
+            if (rs(i)._1 == feature) {
+              return rs(i)._2
+            }
+            i = i + 1
           }
         case _ =>
       }
@@ -255,6 +363,17 @@ object Model {
     return for (r <- files(k).refsOf(g - start, feature)) yield global(r, start)
   }
 
+  /** Whether g's references for a feature were set. */
+  @pure def isRefEdited(g: Z, feature: Z): B = {
+    if (!edited.data(g)) {
+      return F
+    }
+    refEdits.get(g) match {
+      case Some(rs) => return ops.ISZOps(rs).exists((x: (Z, ISZ[Ref])) => x._1 == feature)
+      case _ => return F
+    }
+  }
+
   /** The reference numbers of g's references for a feature written in its file, in order; empty if they were set
     * since (they then have none). */
   @pure def refNumbers(g: Z, feature: Z): ISZ[Z] = {
@@ -264,8 +383,12 @@ object Model {
     if (edited.data(g)) {
       refEdits.get(g) match {
         case Some(rs) =>
-          for (r <- rs if r._1 == feature) {
-            return ISZ()
+          var i: Z = 0
+          while (i < rs.size) {
+            if (rs(i)._1 == feature) {
+              return ISZ()
+            }
+            i = i + 1
           }
         case _ =>
       }
@@ -274,7 +397,8 @@ object Model {
     val f = files(k)
     val i = g - fileStart(k)
     val s = conversions.Z.toS32(feature)
-    return for (j <- f.refStart(i).toZ until f.refStart(i + 1).toZ if f.refFeature(j) == s) yield refStart(k) + j
+    return for (j <- conversions.S32.toZ(f.refStart(i)) until conversions.S32.toZ(f.refStart(i + 1))
+                if f.refFeature(j) == s) yield refStart(k) + j
   }
 
   /** The reference with a reference number, as written (a Ref.Known with an element number). */
@@ -332,8 +456,8 @@ object Model {
     }
     val k = fileOf(g)
     val i = g - fileStart(k)
-    val off = files(k).offset(i).toZ
-    return if (off < 0) None() else Some((off, files(k).length(i).toZ))
+    val off = conversions.S32.toZ(files(k).offset(i))
+    return if (off < 0) None() else Some((off, conversions.S32.toZ(files(k).length(i))))
   }
 
   // ---------------------------------------------------------------- changes
@@ -403,14 +527,27 @@ object Model {
     editValue(g, feature, None())
   }
 
-  /** Sets or clears g's value for a feature; a change (changes) unless the value is the same. */
+  /** Whether g's value for a feature was set or cleared. */
+  @pure def isValueEdited(g: Z, feature: Z): B = {
+    valueEdits.get(g) match {
+      case Some(vs) => return ops.ISZOps(vs).exists((x: (Z, Option[Value])) => x._1 == feature)
+      case _ => return F
+    }
+  }
+
+  /** Sets or clears g's value for a feature; a change (changes) unless the value is the same. An element of lib's
+    * files is recorded in libValueEdited the first time. */
   def editValue(g: Z, feature: Z, v: Option[Value]): Unit = {
     if (value(g, feature) != v) {
       changed(g)
     }
     val old: ISZ[(Z, Option[Value])] = valueEdits.get(g) match {
       case Some(vs) => for (x <- vs if x._1 != feature) yield x
-      case _ => ISZ()
+      case _ =>
+        if (g < lib.elements) {
+          libValueEdited.append(g)
+        }
+        ISZ()
     }
     valueEdits.put(g, old :+ ((feature, v)))
     edited.data(g) = T

@@ -34,29 +34,43 @@
 package org.sireum.hamr.sysml.pilot.resolve
 
 import org.sireum._
-import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat, FeatureDirectionKind}
+import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat, FeatureDirectionKind, Metamodel}
 
 object Naming {
 
   /** The class among cs that an element's implementation class inherits an operation from: the nearest along the
     * class and its first superclasses (Java's single inheritance of the EMF implementation classes); -1 if none. */
   @pure def implementingClass(r: Resolver, g: Z, cs: ISZ[Z]): Z = {
-    var c = r.md.classOf(g)
+    return implementingClassOf(r.md.classOf(g), cs)
+  }
+
+  /** The class among cs that the implementation class of class c0 inherits an operation from (implementingClass). */
+  @pure def implementingClassOf(c0: Z, cs: ISZ[Z]): Z = {
+    var c = c0
     while (c >= 0) {
       if (ops.ISZOps(cs).contains(c)) {
         return c
       }
-      val supers = r.t.classes(c).supers
+      val supers = Metamodel.table.classes(c).supers
       c = if (supers.isEmpty) -1 else supers(0)
     }
     return -1
   }
 
+  /** For each class, the class its effectiveName comes from (implementingClass among Feature and
+    * ConjugatedPortDefinition). */
+  val nameClasses: ISZ[Z] = for (c <- Metamodel.table.classes.indices) yield
+    implementingClassOf(c, ISZ(Cls.Feature, Cls.ConjugatedPortDefinition))
+
+  /** For each class, whether its effectiveShortName is a feature's (implementingClass among Feature). */
+  val shortNameIsFeatures: ISZ[B] = for (c <- Metamodel.table.classes.indices) yield
+    implementingClassOf(c, ISZ(Cls.Feature)) == Cls.Feature
+
   /** Element.effectiveName(), by the class's delegate. */
   def effectiveName(r: Resolver, g: Z): Option[String] = {
     // (LifeClass, whose name is "Life", is not a metamodel class here: nothing in the pilot 2026-10 creates one, only
     // its effectiveName delegate is left.)
-    val c = implementingClass(r, g, ISZ(Cls.Feature, Cls.ConjugatedPortDefinition))
+    val c = nameClasses(r.md.classOf(g))
     if (c == Cls.Feature) {
       return computeEffectiveName(r = r, f = g, visited0 = HashSet.empty, isName = T)
     } else if (c == Cls.ConjugatedPortDefinition) {
@@ -75,7 +89,7 @@ object Naming {
 
   /** Element.effectiveShortName() */
   def effectiveShortName(r: Resolver, g: Z): Option[String] = {
-    if (implementingClass(r, g, ISZ(Cls.Feature)) == Cls.Feature) {
+    if (shortNameIsFeatures(r.md.classOf(g))) {
       return computeEffectiveName(r = r, f = g, visited0 = HashSet.empty, isName = F)
     }
     return Derived.str(r, g, Feat.Element_declaredShortName)

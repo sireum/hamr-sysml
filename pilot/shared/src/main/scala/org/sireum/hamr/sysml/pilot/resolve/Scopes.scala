@@ -358,7 +358,7 @@ object Scopes {
         if (st.findFirst && Derived.isA(r, el, Cls.Feature)) {
           // only while traversing general types: prefer an element that redefines one found already
           val redefinedByEl = Redefinitions.allRedefinedFeaturesOf(r, el)
-          if (ops.ISZOps(elms).exists((old: Z) => redefinedByEl.contains(old))) {
+          if (ops.ISZOps(elms).exists((old: Z) => ops.ISZOps(redefinedByEl).contains(old))) {
             st.elements = st.elements + qn ~> ISZ(el)
           }
         } else if (!ops.ISZOps(elms).contains(el)) {
@@ -424,14 +424,19 @@ object Scopes {
     return F
   }
 
-  /** KerMLScope.checkElementName */
+  /** KerMLScope.checkElementName (the element's qualified name is made only when it may prefix the target). */
   def checkElementName(r: Resolver, st: Search, fr: ScopeFrame, elementName: Option[String], qn: QName, mem: Z,
                        ownedVisited: ZSet, visited: ZSet, redefined: ZSet, checkIfAdded: B, includeImplicitGen: B,
                        includeAll: B): B = {
     elementName match {
       case Some(name) =>
-        val elementqn = qn.append(name)
-        if (checkQualifiedName(st, elementqn, checkIfAdded)) {
+        // checkQualifiedName(st, qn.append(name), checkIfAdded), making the name only for a possible target
+        val prefixesTarget: B = st.targetqn match {
+          case Some(t) => t.startsWithAppended(qn, name)
+          case _ => T
+        }
+        val elementqn: QName = if (prefixesTarget) qn.append(name) else qn
+        if (prefixesTarget && (!checkIfAdded || !st.visitedqns.contains(elementqn))) {
           // the member element is resolved as late as possible
           val memberElement = Derived.memberElement(r, mem)
           r.visited.remove(mem)

@@ -248,7 +248,7 @@ object Connectors {
       Inheritance.ownedFeatures(r, sub).isEmpty && Inheritance.ownedFeatures(r, sup).isEmpty) {
       val subRedefined = Redefinitions.allRedefinedFeaturesOf(r, sub)
       val supRedefined = Redefinitions.allRedefinedFeaturesOf(r, sup)
-      if (ops.ISZOps(subRedefined.elements).exists((x: Z) => supRedefined.contains(x))) {
+      if (ops.ISZOps(subRedefined).exists((x: Z) => ops.ISZOps(supRedefined).contains(x))) {
         return ops.ISZOps(Featuring.featuringTypesOf(r, sub)).exists((t: Z) => isFeaturedWithin(r, sup, t))
       }
     }

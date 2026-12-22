@@ -111,6 +111,29 @@ trait ResolveComparison { this: TestSuite =>
 
   val cache: FileCache = FileCache.empty
 
+  /** The library's files as prepared last (PreparedLibrary: their tables and exported names, shared by the
+    * resolutions of the sets that begin with them), and how many times they were prepared. */
+  var libFiles: Vector[ElementFile] = Vector()
+  var libPrepared: scala.Option[PreparedLibrary] = scala.None
+  var preparations: Int = 0
+
+  /** A resolver for a set's files (labels, in order), its leading library files ("stdlib:") prepared once: again
+    * only when they are not the very file objects prepared last (the file cache gives the same object for the same
+    * content and URI). */
+  def resolverOf(labels: scala.IndexedSeq[Predef.String], files: scala.IndexedSeq[ElementFile],
+                 isSysML: scala.IndexedSeq[B], index: Option[LibraryIndex], indexLoaded: B): Resolver = {
+    val n = labels.segmentLength(_.startsWith("stdlib:"))
+    val lib = files.take(n)
+    if (libPrepared.isEmpty || lib.size != libFiles.size || lib.indices.exists(i => !(lib(i) eq libFiles(i)))) {
+      libPrepared = scala.Some(PreparedLibrary.create(ISZ(lib: _*), ISZ(isSysML.take(n): _*)))
+      libFiles = lib.toVector
+      preparations += 1
+    }
+    val l = libPrepared.get
+    Resolver.createWith(md = Model.createAfter(l.tables, ISZ(files.drop(n): _*), ISZ(isSysML.drop(n): _*)),
+      lib = Some(l), index = index, indexLoaded = indexLoaded)
+  }
+
   def pathOf(root: Os.Path, label: Predef.String): Os.Path =
     if (label.startsWith("stdlib:")) pilotDir / "sysml.library" / label.substring(7)
     else if (label.startsWith("aadl:")) aadlDir / label.substring(5)
@@ -134,6 +157,7 @@ trait ResolveComparison { this: TestSuite =>
     // KERML_RESOLVE_MISMATCHES=<file>: every mismatch is appended to it
     var allMismatches = Vector[Predef.String]()
     var missingFiles = 0
+    var libNamesEdited = 0 // sets after whose resolution a library element's declared name was set or cleared
     var cycles = 0 // cyclic resolutions met (the pilot meets none)
     var evalErrors = Vector[Predef.String]() // what the evaluator could not do (Resolver.evalErrors)
     // implied general types: elements compared and matching, entries (the pilot's) and matching, mismatches by class
@@ -181,8 +205,8 @@ trait ResolveComparison { this: TestSuite =>
       }
       val loaded = Loader.loadAll(cache, ISZ(inputs: _*), Z(Runtime.getRuntime.availableProcessors))
       val ok = set.order.indices.filter(i => loaded(i).fileOpt.nonEmpty)
-      val r = Resolver.create(Model.create(ISZ(ok.map(i => loaded(i).fileOpt.get): _*),
-        ISZ(ok.map(i => inputs(i).isSysML): _*)), index, warmIndexLoaded)
+      val r = resolverOf(labels = ok.map(set.order(_)), files = ok.map(i => loaded(i).fileOpt.get),
+        isSysML = ok.map(i => inputs(i).isSysML), index = index, indexLoaded = warmIndexLoaded)
       val fileOf = ok.map(set.order(_)).zipWithIndex.toMap
       for ((f, _) <- set.files if fileOf.contains(f)) r.resolveFile(fileOf(f))
       warmIndexLoaded = r.indexLoaded
@@ -200,12 +224,13 @@ trait ResolveComparison { this: TestSuite =>
       loadNs += tr - tl
       val ok = set.order.indices.filter(i => loaded(i).fileOpt.nonEmpty)
       missingFiles += set.order.size - ok.size
-      val r = Resolver.create(Model.create(ISZ(ok.map(i => loaded(i).fileOpt.get): _*),
-        ISZ(ok.map(i => inputs(i).isSysML): _*)), index, indexLoaded)
+      val r = resolverOf(labels = ok.map(set.order(_)), files = ok.map(i => loaded(i).fileOpt.get),
+        isSysML = ok.map(i => inputs(i).isSysML), index = index, indexLoaded = indexLoaded)
       val labels = ok.map(set.order(_))
       val fileOf = labels.zipWithIndex.toMap
       for ((f, _) <- set.files if fileOf.contains(f)) r.resolveFile(fileOf(f))
       resolveNs += System.nanoTime() - tr
+      if (!r.libNamesValid) libNamesEdited += 1
       if (bench) {
         System.gc()
         val rt = Runtime.getRuntime
@@ -468,7 +493,7 @@ trait ResolveComparison { this: TestSuite =>
         }
       }
     }
-    println(f"${listing.name}: ${sets.size} sets, $total references, $matched match (${100.0 * matched / scala.math.max(total, 1)}%.1f%%); $missingFiles files HAMR does not load; $cycles cyclic resolutions; ${(System.nanoTime() - t0) / 1e9}%.1f s (load ${loadNs / 1e9}%.1f s, resolve ${resolveNs / 1e9}%.1f s)")
+    println(f"${listing.name}: ${sets.size} sets, $total references, $matched match (${100.0 * matched / scala.math.max(total, 1)}%.1f%%); $missingFiles files HAMR does not load; $cycles cyclic resolutions; ${(System.nanoTime() - t0) / 1e9}%.1f s (load ${loadNs / 1e9}%.1f s, resolve ${resolveNs / 1e9}%.1f s); library prepared $preparations times so far, its names edited in $libNamesEdited sets")
     if (bench) println(f"   most heap in use after a set is resolved: ${maxHeap / 1048576.0}%.0f MiB")
     for ((k, (m, n)) <- kinds.toSeq.sortBy { case (_, (m, n)) => -(n - m) }.take(25) if n > m) {
       val split = whys.filter(_._1._1 == k).map { case ((_, w), c) => s"$c $w" }.toSeq.sorted.mkString(", ")

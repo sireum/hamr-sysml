@@ -76,9 +76,10 @@ object Featuring {
     for (tf <- ownedTypeFeaturings(r, f)) {
       val t = r.refValueOrProxy(tf, Feat.TypeFeaturing_featuringType)
       if (t != -1) {
-        out = Inheritance.addAllUnique(r, out, ISZ(t))
+        out = out :+ t
       }
     }
+    out = Inheritance.addAllUnique(r, ISZ(), out)
     out = Inheritance.addAllUnique(r, out, implicitOf(r, f))
     val first = firstChainingFeatureOf(r, f)
     if (first >= 0) {
@@ -202,7 +203,7 @@ object Featuring {
 
   /** TypeUtil.specializes of a library element by name (false if there is none). */
   def specializesLibrary(r: Resolver, t: Z, name: String): B = {
-    val e = r.exportedElement(Names.toQualifiedName(name).segments)
+    val e = r.exportedByName(name)
     return e >= 0 && Transform.specializes(r = r, sub = t, sup = e, visited = Scopes.newSet)
   }
 

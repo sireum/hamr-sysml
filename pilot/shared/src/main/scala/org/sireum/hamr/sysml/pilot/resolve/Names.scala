@@ -69,6 +69,18 @@ import org.sireum.hamr.sysml.pilot.metamodel.Feat
     }
     return T
   }
+
+  /** startsWith(prefix.append(name)), without making that name: its last segment compared first. */
+  @pure def startsWithAppended(prefix: QName, name: String): B = {
+    val n = prefix.segments.size
+    if (n + 1 > segments.size || segments(n) != name) {
+      return F
+    }
+    for (i <- 0 until n if prefix.segments(i) != segments(i)) {
+      return F
+    }
+    return T
+  }
 }
 
 object Names {

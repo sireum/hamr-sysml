@@ -42,10 +42,17 @@ import org.sireum.hamr.sysml.pilot.metamodel.{Cls, Feat, TransitionFeatureKind, 
 
 object Inheritance {
 
-  /** Appends the elements of xs not in acc (a unique EList's addAll); large lists are checked with the resolver's
-    * scratch set, small ones (or with a negative number, a proxy) by search. */
+  /** Appends the elements of xs not in acc, each once (a unique EList's addAll). Searching acc for each element of xs
+    * takes about (acc.size + xs.size) * xs.size steps: a single element, few steps, or a negative number (a proxy)
+    * are done so; otherwise acc and xs are checked with the resolver's scratch set, in linear time. Adding to a list
+    * one element at a time in a loop is quadratic either way: collect the elements, then add them in one call (the
+    * same list, as xs's duplicates are dropped too). */
   def addAllUnique(r: Resolver, acc: ISZ[Z], xs: ISZ[Z]): ISZ[Z] = {
-    if (acc.size * xs.size <= 64 || ops.ISZOps(acc).exists((x: Z) => x < 0) || ops.ISZOps(xs).exists((x: Z) => x < 0)) {
+    if (xs.isEmpty) {
+      return acc
+    }
+    if (xs.size == 1 || (acc.size + xs.size) * xs.size <= 128 || ops.ISZOps(acc).exists((x: Z) => x < 0) ||
+      ops.ISZOps(xs).exists((x: Z) => x < 0)) {
       var out = acc
       for (x <- xs if !ops.ISZOps(out).contains(x)) {
         out = out :+ x
@@ -90,10 +97,8 @@ object Inheritance {
   /** NamespaceAdapter.getMembershipsOfVisibility (visibility -1 for any): the owned memberships of the visibility,
     * then those imported by the owned imports of the visibility. */
   def membershipsOfVisibility(r: Resolver, ns: Z, visibility: Z, excluded: ZSet): ISZ[Z] = {
-    var mems = ISZ[Z]()
-    for (m <- Derived.ownedMemberships(r, ns) if visibility < 0 || Derived.visibility(r, m) == visibility) {
-      mems = addAllUnique(r, mems, ISZ(m))
-    }
+    val owned: ISZ[Z] = for (m <- Derived.ownedMemberships(r, ns) if visibility < 0 || Derived.visibility(r, m) == visibility) yield m
+    var mems = addAllUnique(r, ISZ(), owned)
     val imports: ISZ[Z] = for (i <- Derived.ownedImports(r, ns) if visibility < 0 || Derived.visibility(r, i) == visibility) yield i
     excluded.add(ns)
     for (i <- imports) {
@@ -297,26 +302,42 @@ object Inheritance {
   }
 
   /** TypeAdapter.removeRedefinedFeatures: without the memberships of features that redefine a feature the type
-    * redefines, then without those whose member another membership's member redefines. */
+    * redefines, then without those whose member another membership's member redefines. The features redefined are
+    * gathered in a buffer, then checked with the resolver's scratch set once nothing more is called (the member
+    * elements are read again first, as the pilot does after the loop). */
   def removeRedefinedFeatures(r: Resolver, t: Z, memberships: ISZ[Z]): ISZ[Z] = {
     val byType = featuresRedefinedByType(r, t)
-    var kept = ISZ[Z]()
-    var allRedefined = HashSet.empty[Z]
+    val kept = Buffer.create[Z]()
+    val allRedefined = Buffer.create[Z]()
     for (m <- memberships) {
       val me = Derived.memberElement(r, m)
       if (Derived.isA(r, me, Cls.Feature)) {
         val rs = Redefinitions.allRedefinedFeaturesOf(r, me)
-        if (!ops.ISZOps(byType).exists((x: Z) => rs.contains(x))) {
-          kept = kept :+ m
+        if (!ops.ISZOps(byType).exists((x: Z) => ops.ISZOps(rs).contains(x))) {
+          kept.append(m)
         }
-        for (x <- rs.elements if x != me) {
-          allRedefined = allRedefined + x
+        for (x <- rs if x != me) {
+          allRedefined.append(x)
         }
       } else {
-        kept = kept :+ m
+        kept.append(m)
       }
     }
-    return for (m <- kept if !allRedefined.contains(Derived.memberElement(r, m))) yield m
+    val keptIS = kept.toIS
+    val elements: ISZ[Z] = for (m <- keptIS) yield Derived.memberElement(r, m)
+    // allRedefined.contains: negative numbers (proxies) by search, the others in the scratch set (left empty)
+    val redefined = allRedefined.toIS
+    val negatives: ISZ[Z] = for (x <- redefined if x < 0) yield x
+    for (x <- redefined if x >= 0) {
+      r.scratch.add(x)
+    }
+    val out: ISZ[Z] = for (i <- keptIS.indices
+                           if !(if (elements(i) < 0) ops.ISZOps(negatives).contains(elements(i))
+                                else r.scratch.contains(elements(i)))) yield keptIS(i)
+    for (x <- redefined if x >= 0) {
+      r.scratch.remove(x)
+    }
+    return out
   }
 
   /** TypeAdapter.getInheritedMemberships: the cached ones (unless excludeImplied), else computed. */
@@ -347,13 +368,12 @@ object Inheritance {
       case Some(x) => return x
       case _ =>
     }
-    var out: ISZ[Z] = for (m <- Derived.ownedMemberships(r, t) if Derived.isA(r, m, Cls.FeatureMembership)) yield m
+    val owned: ISZ[Z] = for (m <- Derived.ownedMemberships(r, t) if Derived.isA(r, m, Cls.FeatureMembership)) yield m
     val supers = allSupertypes(r, t)
-    for (m <- inheritedMembership(r, t)) {
-      if (Derived.isA(r, m, Cls.FeatureMembership) && ops.ISZOps(supers).contains(Derived.membershipOwningNamespace(r, m))) {
-        out = addAllUnique(r, out, ISZ(m))
-      }
-    }
+    val inherited: ISZ[Z] = for (m <- inheritedMembership(r, t)
+                                 if Derived.isA(r, m, Cls.FeatureMembership) &&
+                                   ops.ISZOps(supers).contains(Derived.membershipOwningNamespace(r, m))) yield m
+    val out = addAllUnique(r, owned, inherited)
     r.featureMembershipCache.put(t, out)
     return out
   }
