@@ -105,89 +105,10 @@ object Scope {
 
     @memoize def resolveNameMemoized(@hidden th: TypeHierarchy,
                                      name: ISZ[String]): Option[Info] = {
-      val globalOpt = th.nameMap.get(name)
-      if (globalOpt.nonEmpty) {
-        return globalOpt
+      resolveQName(th, name, LookupKind.Name) match {
+        case Some(n) => return th.nameMap.get(n)
+        case _ => return None()
       }
-
-      var en = enclosingName
-      while (en.size >= packageName.size && en != packageName) {
-        val enclosedOpt = th.nameMap.get(en ++ name)
-        if (enclosedOpt.nonEmpty) {
-          return enclosedOpt
-        }
-        en = ops.ISZOps(en).dropRight(1)
-      }
-
-      val importedOpt = resolveImported(th, name)
-      if (importedOpt.nonEmpty) {
-        return importedOpt
-      }
-
-      return th.nameMap.get(packageName ++ name)
-    }
-
-    @pure def processNameImports(th: TypeHierarchy): ISZ[SAST.SysmlAst.Import] = {
-      var allImports: ISZ[SAST.SysmlAst.Import] = ISZ()
-
-      def h(currImports: ISZ[SAST.SysmlAst.Import]): Unit = {
-        for (i <- currImports.size - 1 to 0 by -1) {
-          val impor = currImports(i)
-          allImports = allImports :+ impor
-          th.nameMap.get(Util.ids2string(impor.name.ids)) match {
-            case Some(p: Info.Package) =>
-              val packagePubImports = p.imports.filter(f => f.visibility == Visibility.Public)
-              h(packagePubImports)
-            case _ =>
-          }
-        }
-      }
-
-      h(imports)
-      return allImports
-    }
-
-    @pure def resolveImported(th: TypeHierarchy, name: ISZ[String]): Option[Info] = {
-
-      val allImports = processNameImports(th)
-
-      for (i <- allImports.size - 1 to 0 by -1) {
-        val impor: SAST.SysmlAst.Import = allImports(i)
-
-        val contextName = Util.ids2string(impor.name.ids)
-
-        if (impor.all) {
-          halt("'all' imports are not currently supported")
-        } else if (impor.starStar) {
-          halt("'**' imports are not currently supported")
-        } else if (impor.star) {
-          val n = contextName ++ name
-
-          val rOpt = th.nameMap.get(n)
-          if (rOpt.nonEmpty) {
-            return rOpt
-          }
-          val rGlobalOpt = th.nameMap.get(packageName ++ n)
-          if (rGlobalOpt.nonEmpty) {
-            return rGlobalOpt
-          }
-        } else {
-          val name0 = name(0)
-          val contextLast = contextName(contextName.size - 1)
-          if (contextLast == name0) {
-            val n = contextName ++ ops.ISZOps(name).drop(1)
-            val rOpt = th.nameMap.get(packageName ++ n)
-            if (rOpt.nonEmpty) {
-              return rOpt
-            }
-            val rGlobalOpt = th.nameMap.get(n)
-            if (rGlobalOpt.nonEmpty) {
-              return rGlobalOpt
-            }
-          }
-        }
-      }
-      return None()
     }
 
     override def resolveType(th: TypeHierarchy, name: ISZ[String]): Option[TypeInfo] = {
@@ -196,68 +117,193 @@ object Scope {
 
     @memoize def resolveTypeMemoized(th: TypeHierarchy,
                                      name: ISZ[String]): Option[TypeInfo] = {
-      val globalTypeOpt = th.typeMap.get(name)
-      if (globalTypeOpt.nonEmpty) {
-        return globalTypeOpt
+      resolveQName(th, name, LookupKind.Type) match {
+        case Some(n) => return th.typeMap.get(n)
+        case _ => return None()
+      }
+    }
+
+    /** The full name of the element of the kind that name denotes here (Lookup): name from the root; else its
+      * first segment as an own member or alias of each enclosing namespace, innermost first, down to the package
+      * (owned members come before imports, as in the pilot and the KerML specification); else through this scope's
+      * imports, in order (the first that finds one: the pilot's order); else as a member of the package. */
+    @pure def resolveQName(th: TypeHierarchy, name: ISZ[String], kind: LookupKind.Type): Option[ISZ[String]] = {
+      val globalOpt = Lookup.qualified(th, name, kind, 0)
+      if (globalOpt.nonEmpty) {
+        return globalOpt
       }
 
       var en = enclosingName
-      while (en.size >= packageName.size && en != packageName) {
-        val enclosedTypeOpt = th.typeMap.get(en ++ name)
-        if (enclosedTypeOpt.nonEmpty) {
-          return enclosedTypeOpt
+      while (en.size >= packageName.size && en.nonEmpty) {
+        val enclosedOpt = Lookup.local(th, en, name, kind, 0)
+        if (enclosedOpt.nonEmpty) {
+          return enclosedOpt
         }
-        en = ops.ISZOps(en).dropRight(1)
-      }
-
-      val importedTypeOpt = resolveImportedType(th, name)
-      if (importedTypeOpt.nonEmpty) {
-        return importedTypeOpt
-      }
-
-      return th.typeMap.get(packageName ++ name)
-    }
-
-    @pure def resolveImportedType(th: TypeHierarchy, name: ISZ[String]): Option[TypeInfo] = {
-      val allImports = processNameImports(th)
-
-      for (i <- allImports.size - 1 to 0 by -1) {
-        val impor = allImports(i)
-        val contextName = Util.ids2string(impor.name.ids)
-
-        if (impor.all) {
-          halt("'all' imports are not currently supported")
-        } else if (impor.starStar) {
-          halt("'**' imports are not currently supported")
-        } else if (impor.star) {
-          val n = contextName ++ name
-          val rOpt = th.typeMap.get(packageName ++ n)
-          if (rOpt.nonEmpty) {
-            return rOpt
-          }
-          val rGlobalOpt = th.typeMap.get(n)
-          if (rGlobalOpt.nonEmpty) {
-            return rGlobalOpt
-          }
+        if (en == packageName) {
+          en = ISZ()
         } else {
-          val name0 = name(0)
-          val contextLast = contextName(contextName.size - 1)
-          if (contextLast == name0) {
-            val n = contextName ++ ops.ISZOps(name).drop(1)
-            val rOpt = th.typeMap.get(packageName ++ n)
-            if (rOpt.nonEmpty) {
-              return rOpt
-            }
-            val rGlobalOpt = th.typeMap.get(n)
-            if (rGlobalOpt.nonEmpty) {
-              return rGlobalOpt
-            }
-
-          }
+          en = ops.ISZOps(en).dropRight(1)
         }
       }
+
+      var i: Z = 0
+      while (i < imports.size) {
+        val importedOpt = Lookup.viaImport(th = th, im = imports(i), relativeTo = packageName, name = name,
+          kind = kind, depth = 0)
+        if (importedOpt.nonEmpty) {
+          return importedOpt
+        }
+        i = i + 1
+      }
+
+      return Lookup.qualified(th, packageName ++ name, kind, 0)
+    }
+  }
+}
+
+/** What a name must denote: an element of the name map (Name), of the type map (Type), or a namespace, in
+  * either (Namespace). */
+@enum object LookupKind {
+  "Name"
+  "Type"
+  "Namespace"
+}
+
+/** Lookup of names through namespaces, as the pilot does: a namespace's members are its own (declared under its
+  * name), then its aliases (their targets), then, in order, the members its public imports bring (the first import
+  * that brings one; recursively, depth first). Where two imports bring different elements with the same name, the
+  * first import wins (the pilot's choice; the KerML specification makes neither visible). Lookups more than
+  * maxDepth namespaces or aliases deep (a cycle of imports or aliases) find nothing. */
+object Lookup {
+
+  val maxDepth: Z = 64
+
+  /** Whether name is declared as an element of the kind (an alias is not one: its target is). */
+  @pure def has(th: TypeHierarchy, name: ISZ[String], kind: LookupKind.Type): B = {
+    val inNames: B = th.nameMap.get(name) match {
+      case Some(_: Info.Alias) => F
+      case Some(_) => T
+      case _ => F
+    }
+    kind match {
+      case LookupKind.Name => return inNames
+      case LookupKind.Type => return th.typeMap.contains(name)
+      case LookupKind.Namespace => return inNames || th.typeMap.contains(name)
+    }
+  }
+
+  /** The full name of the element of the kind that a name from the root denotes: a declared full name; else its
+    * last segment as a member (member) of the namespace that the rest denotes; a one-segment name is a root
+    * element or a root alias. */
+  @pure def qualified(th: TypeHierarchy, name: ISZ[String], kind: LookupKind.Type, depth: Z): Option[ISZ[String]] = {
+    if (name.isEmpty || depth > maxDepth) {
       return None()
     }
+    if (has(th, name, kind)) {
+      return Some(name)
+    }
+    if (name.size == 1) {
+      th.nameMap.get(name) match {
+        case Some(a: Info.Alias) => return aliasTarget(th, a, kind, depth + 1)
+        case _ => return None()
+      }
+    }
+    qualified(th, ops.ISZOps(name).dropRight(1), LookupKind.Namespace, depth + 1) match {
+      case Some(ns) => return member(th, ns, name(name.size - 1), kind, depth + 1)
+      case _ => return None()
+    }
+  }
+
+  /** The full name of the element of the kind that name denotes from namespace ns, its first segment an own
+    * member or alias of ns (not one that ns's imports bring), each next one a member of the one before. */
+  @pure def local(th: TypeHierarchy, ns: ISZ[String], name: ISZ[String], kind: LookupKind.Type, depth: Z): Option[ISZ[String]] = {
+    if (name.isEmpty || depth > maxDepth) {
+      return None()
+    }
+    val firstKind: LookupKind.Type = if (name.size == 1) kind else LookupKind.Namespace
+    val n0 = ns :+ name(0)
+    val aliasOpt: Option[Info.Alias] = th.nameMap.get(n0) match {
+      case Some(a: Info.Alias) => Some(a)
+      case _ => None()
+    }
+    val firstOpt: Option[ISZ[String]] =
+      if (has(th, n0, firstKind)) Some(n0)
+      else if (aliasOpt.nonEmpty) aliasTarget(th, aliasOpt.get, firstKind, depth + 1)
+      else None()
+    firstOpt match {
+      case Some(first) =>
+        if (name.size == 1) {
+          return firstOpt
+        }
+        return qualified(th, first ++ ops.ISZOps(name).drop(1), kind, depth + 1)
+      case _ => return None()
+    }
+  }
+
+  /** The full name of the element of the kind that namespace ns (a full name) has as member id: its own, else its
+    * alias's target, else the first that one of its public imports brings, in order. */
+  @pure def member(th: TypeHierarchy, ns: ISZ[String], id: String, kind: LookupKind.Type, depth: Z): Option[ISZ[String]] = {
+    if (depth > maxDepth) {
+      return None()
+    }
+    val n = ns :+ id
+    if (has(th, n, kind)) {
+      return Some(n)
+    }
+    th.nameMap.get(n) match {
+      case Some(a: Info.Alias) => return aliasTarget(th, a, kind, depth + 1)
+      case _ =>
+    }
+    th.nameMap.get(ns) match {
+      case Some(p: Info.Package) =>
+        var i: Z = 0
+        while (i < p.imports.size) {
+          val im = p.imports(i)
+          if (im.visibility == Visibility.Public) {
+            val r = viaImport(th = th, im = im, relativeTo = ISZ(), name = ISZ(id), kind = kind, depth = depth + 1)
+            if (r.nonEmpty) {
+              return r
+            }
+          }
+          i = i + 1
+        }
+      case _ =>
+    }
+    return None()
+  }
+
+  /** The full name of the element of the kind that name denotes through import im: for `X::*`, name as members
+    * from X on (its first segment a member of X); for `X::Y`, name if its first segment is Y (Y's member path). X is
+    * a name from the root, else relative to relativeTo (if not empty). */
+  @pure def viaImport(th: TypeHierarchy, im: SAST.SysmlAst.Import, relativeTo: ISZ[String], name: ISZ[String],
+                      kind: LookupKind.Type, depth: Z): Option[ISZ[String]] = {
+    if (name.isEmpty || depth > maxDepth) {
+      return None()
+    }
+    val target = Util.ids2string(im.name.ids)
+    if (im.all) {
+      halt("'all' imports are not currently supported")
+    }
+    if (im.starStar) {
+      halt("'**' imports are not currently supported")
+    }
+    if (!im.star && (target.isEmpty || target(target.size - 1) != name(0))) {
+      return None()
+    }
+    val path: ISZ[String] = if (im.star) target ++ name else target ++ ops.ISZOps(name).drop(1)
+    val r = qualified(th, path, kind, depth + 1)
+    if (r.nonEmpty || relativeTo.isEmpty) {
+      return r
+    }
+    return qualified(th, relativeTo ++ path, kind, depth + 1)
+  }
+
+  /** The full name of the element of the kind that alias a's target denotes, looked up from where a is declared. */
+  @pure def aliasTarget(th: TypeHierarchy, a: Info.Alias, kind: LookupKind.Type, depth: Z): Option[ISZ[String]] = {
+    if (depth > maxDepth) {
+      return None()
+    }
+    return a.scope.resolveQName(th, a.target, kind)
   }
 }
 
@@ -272,6 +318,25 @@ object Scope {
 }
 
 object Info {
+  /** An alias, `alias id for target;`, in namespace owner: target as written, looked up in scope (Lookup). */
+  @datatype class Alias(val owner: ISZ[String],
+                        val id: String,
+                        val target: ISZ[String],
+                        val scope: Scope.Global,
+                        val posOpt: Option[Position]) extends Info {
+    @pure override def name: ISZ[String] = {
+      return owner :+ id
+    }
+
+    @pure override def typedOpt: Option[SAST.Typed] = {
+      return None()
+    }
+
+    @pure override def resOpt: Option[SAST.ResolvedInfo] = {
+      return None()
+    }
+  }
+
   @datatype class Package (val name: ISZ[String],
                            val imports: ISZ[SAST.SysmlAst.Import],
                            val typedOpt: Option[SAST.Typed],
@@ -681,7 +746,7 @@ object TypeInfo {
   }
 
   object Members {
-    @strictpure def empty: Members = Members(HashSMap.empty, HashSMap.empty, HashSMap.empty, HashSMap.empty, HashSMap.empty, HashSMap.empty, HashSMap.empty, ISZ())
+    @strictpure def empty: Members = Members(HashSMap.empty, HashSMap.empty, HashSMap.empty, HashSMap.empty, HashSMap.empty, HashSMap.empty, HashSMap.empty, ISZ(), ISZ())
   }
 
   @datatype class Members(val allocationUsages: HashSMap[String, Info.AllocationUsage],
@@ -693,7 +758,12 @@ object TypeInfo {
                           val portUsages: HashSMap[String, Info.PortUsage],
                           val referenceUsages: HashSMap[String, Info.ReferenceUsage],
 
-                          val refinedUsages: ISZ[Info.UsageInfo]
+                          val refinedUsages: ISZ[Info.UsageInfo],
+
+                          // usages without a name, which SysML allows (e.g. `:> value : ScalarValues::Boolean;`
+                          // in the AADL working group's Base_Types): members with no name to look them up by,
+                          // typed like named ones and inherited; currently reference usages (their id is "")
+                          val unnamedUsages: ISZ[Info.UsageInfo]
                          ) {
     @strictpure def isEmpty: B =
       allocationUsages.isEmpty &&
@@ -704,7 +774,8 @@ object TypeInfo {
         partUsages.isEmpty &&
         portUsages.isEmpty &&
         referenceUsages.isEmpty &&
-        refinedUsages.isEmpty
+        refinedUsages.isEmpty &&
+        unnamedUsages.isEmpty
 
     @strictpure def nonEmpty: B = !isEmpty
   }

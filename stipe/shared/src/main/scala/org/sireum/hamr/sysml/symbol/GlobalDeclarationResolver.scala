@@ -47,8 +47,22 @@ object GlobalDeclarationResolver {
         currentImports = currentImports :+ i
 
       case a: SysmlAst.AliasMember =>
-        // TODO
-        //reporter.warn(a.posOpt, resolverKind, "Not currently resolving aliases")
+        // looked up when used (Lookup.aliasTarget), from here
+        getId(a.identification, a.posOpt) match {
+          case (Some(id), posOpt) =>
+            val name = currentName :+ id
+            declareName(
+              entity = "alias",
+              name = name,
+              info = Info.Alias(
+                owner = currentName,
+                id = id,
+                target = Util.ids2string(a.target.ids),
+                scope = scope(packageName, currentImports, name),
+                posOpt = posOpt),
+              posOpt = posOpt)
+          case _ =>
+        }
 
       case p: SysmlAst.Package =>
         // Save the enclosing context: packageName/currentName/currentImports are
@@ -172,7 +186,7 @@ object GlobalDeclarationResolver {
         getId(e.identification, e.posOpt) match {
           case (Some(id), posOpt) =>
             val name = currentName :+ id
-            val sc = scope(packageName, currentImports, name)
+            val sc = definitionScope(packageName, currentImports, name)
 
             val members: TypeInfo.Members = resolveMembers(name, sc, e.bodyItems)
 
@@ -198,7 +212,7 @@ object GlobalDeclarationResolver {
         getId(e.identification, e.posOpt) match {
           case (Some(id), posOpt) =>
             val name = currentName :+ id
-            val sc = scope(packageName, currentImports, name)
+            val sc = definitionScope(packageName, currentImports, name)
 
             val members: TypeInfo.Members = resolveMembers(name, sc, e.bodyItems)
 
@@ -223,7 +237,7 @@ object GlobalDeclarationResolver {
         getId(e.identification, e.posOpt) match {
           case (Some(id), posOpt) =>
             val name = currentName :+ id
-            val sc = scope(packageName, currentImports, name)
+            val sc = definitionScope(packageName, currentImports, name)
 
             val members: TypeInfo.Members = resolveMembers(name, sc, e.bodyItems)
 
@@ -249,7 +263,7 @@ object GlobalDeclarationResolver {
         getId(e.identification, e.posOpt) match {
           case (Some(id), posOpt) =>
             val name = currentName :+ id
-            val sc = scope(packageName, currentImports, name)
+            val sc = definitionScope(packageName, currentImports, name)
 
             val members: TypeInfo.Members = resolveMembers(name, sc, e.bodyItems)
 
@@ -275,7 +289,7 @@ object GlobalDeclarationResolver {
         getId(e.identification, e.posOpt) match {
           case (Some(id), posOpt) =>
             val name = currentName :+ id
-            val sc = scope(packageName, currentImports, name)
+            val sc = definitionScope(packageName, currentImports, name)
 
             val members: TypeInfo.Members = resolveMembers(name, sc, e.bodyItems)
 
@@ -301,7 +315,7 @@ object GlobalDeclarationResolver {
         getId(e.identification, e.posOpt) match {
           case (Some(id), posOpt) =>
             val name = currentName :+ id
-            val sc = scope(packageName, currentImports, name)
+            val sc = definitionScope(packageName, currentImports, name)
 
             val members: TypeInfo.Members = resolveMembers(name, sc, e.bodyItems)
 
@@ -380,6 +394,7 @@ object GlobalDeclarationResolver {
     var portUsages = HashSMap.empty[String, Info.PortUsage]
     var referenceUsages = HashSMap.empty[String, Info.ReferenceUsage]
     var refinedUsages = ISZ[Info.UsageInfo]()
+    var unnamedUsages = ISZ[Info.UsageInfo]()
 
     @pure def checkId(id: String, posOpt: Option[Position]): Unit = {
       val declared: B = {
@@ -485,9 +500,16 @@ object GlobalDeclarationResolver {
                 id ~> Info.ReferenceUsage(owner = owner, id = id, scope = scope,
                   ast = ast(commonUsageElements = cue))
             case _ =>
-              //reporter.warn(ast.posOpt, resolverKind, s"How to handle usages without identification")
+              // SysML allows a usage without a name (e.g. `:> value : T;`): kept, with no name to look it up by
+              unnamedUsages = unnamedUsages :+ Info.ReferenceUsage(owner = owner, id = "", scope = scope, ast = ast)
           }
         case ast: SysmlAst.AnnotatingElement => // do nothing
+        case d: SysmlAst.DefinitionElement =>
+          // a definition nested in this one: declared as a member of the owner (owner::id)
+          val savedCurrentName = currentName
+          currentName = owner
+          resolveElement(d)
+          currentName = savedCurrentName
         case i =>
           GlobalDeclarationResolver.reportWarn(i.posOpt, s"Need to handle member: ${i}", reporter)
       }
@@ -502,7 +524,8 @@ object GlobalDeclarationResolver {
       partUsages = partUsages,
       portUsages = portUsages,
       referenceUsages = referenceUsages,
-      refinedUsages = refinedUsages
+      refinedUsages = refinedUsages,
+      unnamedUsages = unnamedUsages
     )
   }
 
@@ -529,6 +552,12 @@ object GlobalDeclarationResolver {
 
   @memoize def scope(pName: QName, imports: ISZ[SysmlAst.Import], name: QName): Scope.Global = {
     return Scope.Global(pName, imports, ops.ISZOps(name).dropRight(1))
+  }
+
+  /** The scope of definition name and its body: lookup starts in the definition (its nested definitions), then
+    * in the namespaces enclosing it. */
+  @memoize def definitionScope(pName: QName, imports: ISZ[SysmlAst.Import], name: QName): Scope.Global = {
+    return Scope.Global(pName, imports, name)
   }
 
   def declareName(entity: String, name: ISZ[String], info: Info, posOpt: Option[Position]): Unit = {

@@ -68,10 +68,11 @@ object Instantiate {
           injectAadlBaseTypes()
         }
 
-        aadls = aadls :+ (ir.Aadl(
+        // AIR names the AADL base types as AADL does (AirNames)
+        aadls = aadls :+ (AirNames.toAir(ir.Aadl(
           components = ISZ(system),
           annexLib = gumboLibraries,
-          dataComponents = dataComponents.values), sysRoot.posOpt)
+          dataComponents = dataComponents.values)), sysRoot.posOpt)
       }
 
       return Some((typeHierarchy, aadls))
@@ -142,6 +143,12 @@ object Instantiate {
 
     def instantiateComponent(p: TypeInfo.DefinitionTypeInfo, processingDatatype: B, idPath: ISZ[String], posOpt: Option[Position]): ir.Component = {
       assert(InstantiateUtil.isAadlComponent(p.name, typeHierarchy))
+
+      // an AADL data part def wrapping an enum def is that enumeration (wrappedEnumH)
+      wrappedEnumH(p.name) match {
+        case Some(e) => return processEnum(e, idPath)
+        case _ =>
+      }
 
       val category: ir.ComponentCategory.Type = {
         if (InstantiateUtil.isAadlSystemOpt(p.typedOpt, typeHierarchy)) ir.ComponentCategory.System
@@ -307,7 +314,7 @@ object Instantiate {
                 case Some(n: Typed.Name) =>
                   if (isValidDatatype(n.ids)) {
                     processDatatype(n.ids, ISZ(portName))
-                    return Some(ir.Classifier(st"${(n.ids, "::")}".render))
+                    return Some(ir.Classifier(st"${(airDatatypeName(n.ids), "::")}".render))
                   } else {
                     reportErrorH(optPosOpt,
                       st"Data port type must be an enum or a descendant of ${(InstantiateUtil.AadlDataName, "::")}".render)
@@ -325,7 +332,9 @@ object Instantiate {
       assert(isArray -->: p.members.portUsages.isEmpty)
 
       var features: HashSMap[ISZ[String], ir.FeatureEnd] = HashSMap.empty
-      for (portUsage <- p.members.portUsages.entries) {
+      // (not the AADL working group's AADL::Thread::Dispatch, which every thread inherits: an AADL thread's
+      // dispatch is no feature of it in AIR, as in AADL)
+      for (portUsage <- p.members.portUsages.entries if !InstantiateUtil.isAadlThreadDispatch(portUsage._2)) {
         val portName = idPath :+ portUsage._1
         portUsage._2.typedOpt match {
           case Some(t: Typed.Name) =>
@@ -457,7 +466,7 @@ object Instantiate {
               // TODO: check if base type extends data
               n.typedOpt match {
                 case Some(t: Typed.Name)=>
-                  val baseTypeClassifier = st"${(t.ids, "::")}".render
+                  val baseTypeClassifier = st"${(airDatatypeName(t.ids), "::")}".render
                   arrayProperties = arrayProperties :+ ir.Property(
                     name = ir.Name(ISZ("Data_Model::Base_Type"), None()),
                     propertyValues = ISZ(ir.ClassifierProp(baseTypeClassifier)),
@@ -973,6 +982,68 @@ object Instantiate {
       }
     }
 
+    /** The enum def that the AADL data part def name wraps, if it does: its value attribute (AADL::Data's value,
+      * redefined, or an unnamed usage subsetting it) is typed by an enum def, e.g. `part def Data_Mode :> AADL::Data
+      * { attribute :>> value : Mode; }` or `{ :> value : Mode; }`. That is how the AADL working group's Base_Types
+      * give a scalar's type (`part def Data_Boolean :> Data { :> value : ScalarValues::Boolean; }`) and how SysML v2
+      * types an enumeration (an attribute def): by an attribute feature. Such a part def is that enumeration in AIR (processEnum, named after the enum def), as is the
+      * enum def itself where a model types a payload, field or array element by it directly: the older form, which
+      * the pilot accepts with a warning (a part feature typed by an attribute def inherits two selfs). */
+    def wrappedEnumH(name: ISZ[String]): Option[TypeInfo.EnumDefinition] = {
+      typeHierarchy.typeMap.get(name) match {
+        case Some(p: TypeInfo.PartDefinition) if isDescendantOf(InstantiateUtil.AadlDataName, p.name) =>
+          // the value attribute (inherited from AADL::Data, typed Base::DataValue, unless redefined), then the
+          // unnamed usages subsetting it: the first typed by an enum def
+          var candidates: ISZ[Option[Typed]] = ISZ()
+          p.members.attributeUsages.get(InstantiateUtil.AadlDataValueId) match {
+            case Some(a) => candidates = candidates :+ a.typedOpt
+            case _ =>
+          }
+          p.members.referenceUsages.get(InstantiateUtil.AadlDataValueId) match {
+            case Some(r) => candidates = candidates :+ r.typedOpt
+            case _ =>
+          }
+          for (u <- p.members.unnamedUsages if subsetsValue(u)) {
+            candidates = candidates :+ u.typedOpt
+          }
+          for (c <- candidates) {
+            c match {
+              case Some(t: Typed.Name) =>
+                getEnumerationDefinitionH(t.ids) match {
+                  case Some(e) => return Some(e)
+                  case _ =>
+                }
+              case _ =>
+            }
+          }
+          return None()
+        case _ => return None()
+      }
+    }
+
+    /** Whether the usage u subsets a feature named value (AADL::Data's value: wrappedEnumH). */
+    def subsetsValue(u: Info.UsageInfo): B = {
+      for (s <- u.ast.commonUsageElements.specializations) {
+        s match {
+          case SysmlAst.SubsettingsSpecialization(names) =>
+            for (n <- names if n.ids.nonEmpty && n.ids(n.ids.lastIndex).value == InstantiateUtil.AadlDataValueId) {
+              return T
+            }
+          case _ =>
+        }
+      }
+      return F
+    }
+
+    /** The classifier name AIR gives the data type name: the name of the enum def it wraps (wrappedEnumH), else
+      * name. */
+    def airDatatypeName(name: ISZ[String]): ISZ[String] = {
+      wrappedEnumH(name) match {
+        case Some(e) => return e.name
+        case _ => return name
+      }
+    }
+
     def processEnum(e: TypeInfo.EnumDefinition, idPath: ISZ[String]): ir.Component = {
       if (dataComponents.contains(e.name)) {
         return dataComponents.get(e.name).get
@@ -1011,9 +1082,11 @@ object Instantiate {
       return enumComponent
     }
 
+    /** Each AADL base type, by its library name (AirNames.libraryName; e.g. the AADL working group's
+      * Base_Types::Data_Boolean for AIR's Base_Types::Boolean). */
     def injectAadlBaseTypes(): Unit = {
       for (baseType <- InstantiateUtil.AadlBaseTypeNames) {
-        processDatatype(baseType, ISZ())
+        processDatatype(AirNames.libraryName(baseType, (n: ISZ[String]) => typeHierarchy.typeMap.contains(n)), ISZ())
       }
     }
 
@@ -1024,6 +1097,12 @@ object Instantiate {
 
       if (!isDatatypeH(typeName)) {
         return None()
+      }
+
+      // an AADL data part def wrapping an enum def is that enumeration, kept by the enum def's name (processEnum)
+      wrappedEnumH(typeName) match {
+        case Some(e) => return Some(processEnum(e, idPath))
+        case _ =>
       }
 
       typeHierarchy.typeMap.get(typeName) match {

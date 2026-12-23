@@ -6,7 +6,7 @@ import org.sireum.hamr.ir.SysmlAst.{BinaryConnectorPart, OccurrenceBasicUsagePre
 import org.sireum.hamr.ir.{GclBodyMethod, GclLib, GclMethod, GclSpecMethod, GclStateVar, GclSubclause, ResolvedAttr, ResolvedInfo, SysmlAst, Typed}
 import org.sireum.hamr.{ir => SAST}
 import org.sireum.hamr.sysml.symbol.Resolver.{NameMap, QName, resolverKind}
-import org.sireum.hamr.sysml.symbol.{Info, Scope, TypeInfo, Util}
+import org.sireum.hamr.sysml.symbol.{Info, Lookup, LookupKind, Scope, TypeInfo, Util}
 import org.sireum.lang.ast.Exp
 import org.sireum.lang.{ast => AST}
 import org.sireum.message.{Message, Position, Reporter}
@@ -509,6 +509,9 @@ object TypeChecker {
 
     val refinedUsages: ISZ[Info.UsageInfo] = origMembers.refinedUsages
 
+    // (unnamed usages are kept as the outliner typed them)
+    val unnamedUsages: ISZ[Info.UsageInfo] = origMembers.unnamedUsages
+
     for (bi <- newBodyItems) {
       bi match {
         case nast: SAST.SysmlAst.AllocationUsage if nast.commonUsageElements.identification.nonEmpty =>
@@ -563,7 +566,8 @@ object TypeChecker {
       portUsages = portUsages,
       referenceUsages = referenceUsages,
 
-      refinedUsages = refinedUsages
+      refinedUsages = refinedUsages,
+      unnamedUsages = unnamedUsages
     )
   }
 
@@ -888,6 +892,10 @@ object TypeChecker {
                 reporter: Reporter): (Option[SAST.Typed], Option[SAST.ResolvedInfo]) = {
     info match {
       case info: Info.EnumDefinition => return (info.typedOpt, info.resOpt)
+      case info: Info.EnumElement =>
+        // an enumeration literal named alone (through an alias, e.g. AADL_Project's `alias Periodic for
+        // Supported_Dispatch_Protocols::Periodic`)
+        return (info.typedOpt, info.resOpt)
       case info: Info.AttributeUsage =>
         return (info.ast.commonUsageElements.attr.typedOpt, info.resOpt)
       case info: Info.Package => return (info.typedOpt, info.resOpt)
@@ -960,7 +968,8 @@ object TypeChecker {
           case info: TypeInfo.AttributeDefinition =>
             info.typeRes(id) match {
               case (Some(rt), ro) =>
-                halt("")
+                // a member of an attribute (e.g. isq.T)
+                return (Some(rt), ro, typeArgs)
               case (_, _) =>
                 return checkAccess(receiverType)
             }
@@ -982,7 +991,13 @@ object TypeChecker {
             halt("Unexpected situation while type checking enum access.")
         }
       case p: Typed.Package =>
-        val r = checkInfoOpt(None(), typeHierarchy.nameMap.get(p.name :+ id), ident.attr.posOpt, reporter)
+        // the package's member id: its own, an alias's target, or one its public imports bring (Lookup)
+        val memberInfoOpt: Option[Info] = Lookup.member(th = typeHierarchy, ns = p.name, id = id,
+          kind = LookupKind.Name, depth = 0) match {
+          case Some(n) => typeHierarchy.nameMap.get(n)
+          case _ => None()
+        }
+        val r = checkInfoOpt(None(), memberInfoOpt, ident.attr.posOpt, reporter)
         if (r._1.isEmpty) {
           TypeChecker.reportError(ident.attr.posOpt, st"'$id' is not a member of package '${(p.name, ".")}'.".render, reporter)
         }
@@ -1088,6 +1103,49 @@ object TypeChecker {
                   TypeChecker.reportError(baseExp.posOpt, "Could not resolve type of base expression.", reporter)
                   return (invokeExp, None())
               }
+            case UIF.SysmlConstructorExpression =>
+              // new T(a1, ..., an): T is resolved as a type (in place of the name, an identifier named and typed by the
+              // type found, whose full name is its type's); the result has type T
+              @pure def nameIds(e: AST.Exp): Option[ISZ[String]] = {
+                e match {
+                  case i: AST.Exp.Ident => return Some(ISZ(i.id.value))
+                  case sel: AST.Exp.Select if sel.receiverOpt.nonEmpty =>
+                    nameIds(sel.receiverOpt.get) match {
+                      case Some(ids) => return Some(ids :+ sel.id.value)
+                      case _ => return None()
+                    }
+                  case _ => return None()
+                }
+              }
+              assert(invokeExp.args.nonEmpty, "Expecting the constructed type's name")
+              val typeNameExp = invokeExp.args(0)
+              val typeInfo: TypeInfo = nameIds(typeNameExp) match {
+                case Some(ids) =>
+                  scope.resolveType(typeHierarchy, ids) match {
+                    case Some(ti) => ti
+                    case _ =>
+                      TypeChecker.reportError(typeNameExp.posOpt, s"Could not resolve type ${(ids, "::")}.", reporter)
+                      return (invokeExp, None())
+                  }
+                case _ =>
+                  TypeChecker.reportError(typeNameExp.posOpt, "Expecting a type name.", reporter)
+                  return (invokeExp, None())
+              }
+              val typed: SAST.Typed = SAST.Typed.Name(typeInfo.name)
+              val newTypeNameExp: AST.Exp = AST.Exp.Ident(
+                id = AST.Id(typeInfo.name(typeInfo.name.size - 1), AST.Attr(typeNameExp.posOpt)),
+                attr = AST.ResolvedAttr(posOpt = typeNameExp.posOpt, resOpt = None(),
+                  typedOpt = Util.toSlangTypedOpt(Some(typed))))
+              var newArgs = ISZ[AST.Exp](newTypeNameExp)
+              for (a <- ops.ISZOps(invokeExp.args).drop(1)) {
+                checkExp(None(), scope, a, reporter) match {
+                  case (ar, Some(_)) => newArgs = newArgs :+ ar
+                  case _ =>
+                    TypeChecker.reportError(a.posOpt, s"Could not resolve type of argument ${a.prettyST.render}.", reporter)
+                    return (invokeExp, None())
+                }
+              }
+              return (invokeExp(args = newArgs), Some(typed))
             case x => halt(s"TODO: need to handle UIF ${invokeExp.prettyST.render}")
           }
 

@@ -24,4 +24,9 @@ standard library package Quantities {
     	attribute quantity: Quantities::ScalarQuantityValue[1];
     	attribute exponent: ScalarValues::Real[1];
     }
+
+	// (in the standard library the power factors are ordered, one per base quantity)
+	attribute def QuantityDimension {
+		attribute quantityPowerFactors: QuantityPowerFactor;
+	}
 }

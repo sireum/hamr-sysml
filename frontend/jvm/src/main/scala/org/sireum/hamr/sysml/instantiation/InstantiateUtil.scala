@@ -4,6 +4,7 @@ package org.sireum.hamr.sysml.instantiation
 import org.sireum._
 import org.sireum.hamr.ir
 import org.sireum.hamr.sysml.stipe.TypeHierarchy
+import org.sireum.hamr.sysml.symbol.Info
 import org.sireum.hamr.sysml.symbol.TypeInfo
 import org.sireum.hamr.sysml.symbol.TypeInfo.PartDefinition
 import org.sireum.message.{Position, Reporter}
@@ -30,7 +31,20 @@ object InstantiateUtil {
 
   val AadlThreadName: ISZ[String] = ISZ("AADL", "Thread")
 
+  /** The port that the AADL working group's AADL::Thread declares for the Behavior Annex's dispatch condition,
+    * `port Dispatch : Dispatch_t;`, which every thread inherits. */
+  val AadlThreadDispatchId: String = "Dispatch"
+
+  /** Whether u is AADL::Thread's Dispatch port (declared there: inherited, not redeclared). */
+  @pure def isAadlThreadDispatch(u: Info.PortUsage): B = {
+    return u.owner == AadlThreadName && u.id == AadlThreadDispatchId
+  }
+
   val AadlDataName: ISZ[String] = ISZ("AADL", "Data")
+
+  /** The id of AADL::Data's value feature, which a data part def subsets to give its values' type (e.g. an enum def:
+    * Instantiate.wrappedEnumH). */
+  val AadlDataValueId: String = "value"
 
   val AadlAbstractName: ISZ[String] = ISZ("AADL", "Abstract")
 

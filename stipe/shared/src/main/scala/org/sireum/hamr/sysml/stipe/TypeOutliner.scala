@@ -315,6 +315,9 @@ object TypeOutliner {
 
     var refinedUsages = info.refinedUsages
 
+    // a parent's unnamed usages are inherited too (they have no name that could clash)
+    var unnamedUsages = info.unnamedUsages
+
     def checkInherit(id: String, owner: ISZ[String], posOpt: Option[Position]): B = {
       def check(map: HashSMap[String, Info.UsageInfo]): B = {
         map.get(id) match {
@@ -492,6 +495,7 @@ object TypeOutliner {
                   for (u <- parentAllocDef.members.refinedUsages) {
                     inheritRefinedUsage(u, posOpt)
                   }
+                  unnamedUsages = unnamedUsages ++ parentAllocDef.members.unnamedUsages
 
                 case Some(parentAttrDef: TypeInfo.AttributeDefinition) =>
                   ancestors = ancestors + getTypedName(parentAttrDef.tpe)
@@ -527,6 +531,7 @@ object TypeOutliner {
                   for (u <- parentAttrDef.members.refinedUsages) {
                     inheritRefinedUsage(u, posOpt)
                   }
+                  unnamedUsages = unnamedUsages ++ parentAttrDef.members.unnamedUsages
 
                 case Some(parentConnDef: TypeInfo.ConnectionDefinition) =>
                   ancestors = ancestors + getTypedName(parentConnDef.tpe)
@@ -562,6 +567,7 @@ object TypeOutliner {
                   for (u <- parentConnDef.members.refinedUsages) {
                     inheritRefinedUsage(u, posOpt)
                   }
+                  unnamedUsages = unnamedUsages ++ parentConnDef.members.unnamedUsages
 
 
                 case Some(parentEnumDef: TypeInfo.EnumDefinition) =>
@@ -605,6 +611,7 @@ object TypeOutliner {
                   for (u <- parentPartDef.members.refinedUsages) {
                     inheritRefinedUsage(u, posOpt)
                   }
+                  unnamedUsages = unnamedUsages ++ parentPartDef.members.unnamedUsages
 
                 case Some(parentPortDef: TypeInfo.PortDefinition) =>
                   ancestors = ancestors + getTypedName(parentPortDef.tpe)
@@ -640,6 +647,7 @@ object TypeOutliner {
                   for (u <- parentPortDef.members.refinedUsages) {
                     inheritRefinedUsage(u, posOpt)
                   }
+                  unnamedUsages = unnamedUsages ++ parentPortDef.members.unnamedUsages
 
                 case _ =>
               }
@@ -660,7 +668,8 @@ object TypeOutliner {
       partUsages = partUsages,
       portUsages = portUsages,
       referenceUsages = referenceUsages,
-      refinedUsages = refinedUsages
+      refinedUsages = refinedUsages,
+      unnamedUsages = unnamedUsages
     ),
       ancestors.elements,
       newParents)
@@ -754,7 +763,14 @@ object TypeOutliner {
       // the type maps are built first and then the usage's specializations are
       // used to lookup up the usage's type (and then build the typed info) so
       // this is when tipeOpt fields are populated
-      val tipeOpt = getType(aInfo.id, aInfo.posOpt, ast.commonUsageElements.specializations, scope)
+      // an attribute usage with no specialization at all (e.g. `attribute Number_Representation = Signed;` in the
+      // AADL working group's Base_Types) is kept untyped (the pilot types it implicitly, by Base::DataValue)
+      val specs = ast.commonUsageElements.specializations
+      if (specs.isEmpty) {
+        attributeUsages = attributeUsages + id ~> aInfo
+        return
+      }
+      val tipeOpt = getType(aInfo.id, aInfo.posOpt, specs, scope)
       tipeOpt match {
         case Some(tipe) =>
           attributeUsages = attributeUsages + id ~>
@@ -897,6 +913,29 @@ object TypeOutliner {
       checkReferenceUsage(p)
     }
 
+    // an unnamed usage (e.g. `:> value : T;`) is typed by its typing, if it has one: its other specializations
+    // (subsetting, redefinition) are what make it unnamed and are not its type; with no typing it stays untyped
+    var unnamedUsages = ISZ[Info.UsageInfo]()
+    for (u <- info.unnamedUsages) {
+      u match {
+        case r: Info.ReferenceUsage =>
+          val typings = r.ast.commonUsageElements.specializations.filter(
+            (s: SAST.SysmlAst.FeatureSpecialization) => s.isInstanceOf[TypingsSpecialization])
+          if (typings.isEmpty) {
+            unnamedUsages = unnamedUsages :+ r
+          } else {
+            getType(r.id, r.posOpt, typings, scope) match {
+              case Some(tipe) =>
+                unnamedUsages = unnamedUsages :+ r(ast = r.ast(commonUsageElements = update(r.ast.commonUsageElements, tipe, tipe.typedOpt)))
+              case _ =>
+                unnamedUsages = unnamedUsages :+ r
+            }
+          }
+        case _ =>
+          unnamedUsages = unnamedUsages :+ u
+      }
+    }
+
     return TypeInfo.Members(
       allocationUsages = allocationUsages,
       attributeUsages = attributeUsages,
@@ -906,7 +945,8 @@ object TypeOutliner {
       partUsages = partUsages,
       portUsages = portUsages,
       referenceUsages = referenceUsages,
-      refinedUsages = refinedUsages
+      refinedUsages = refinedUsages,
+      unnamedUsages = unnamedUsages
       )
   }
 

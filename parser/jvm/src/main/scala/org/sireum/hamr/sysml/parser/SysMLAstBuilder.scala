@@ -2423,9 +2423,34 @@ case class SysMLAstBuilder(val uriOpt: Option[String],
       }
     }
 
+    /** A constructor expression, `new T(a1, ..., an)`, as the UIF SysmlConstructorExpression(T, a1, ..., an): T as a
+      * name (an identifier, or a selection for a qualified name), then the positional arguments (named arguments,
+      * and an owned feature chain for T, are not supported). */
     def visitConstructorExpression(o: SysMLv2Parser.RuleConstructorExpressionContext): AST.Exp = {
-      reportError(o, "Constructor expressions are not currently supported")
-      return SlangUtil.Placeholders.emptyExp
+      val typeName: AST.Exp = o.ruleInstantiatedTypeMember() match {
+        case i: RuleInstantiatedTypeMember1Context =>
+          SlangUtil.toSelectH(visitQualifiedNameAsSlangName(i.ruleQualifiedName()).ids)
+        case _ =>
+          reportError(o, "Owned feature chains are not currently supported for constructor expressions")
+          return SlangUtil.Placeholders.emptyExp
+      }
+      val al = o.ruleConstructorResultMember().ruleConstructorResult().ruleArgumentList()
+      if (nonEmpty(al.ruleNamedArgumentList())) {
+        reportError(o, "Named arguments lists are not currently supported for constructor expressions")
+        return SlangUtil.Placeholders.emptyExp
+      }
+      val args: ISZ[Exp] =
+        if (nonEmpty(al.rulePositionalArgumentList()))
+          for (e <- listToISZ(al.rulePositionalArgumentList().ruleArgumentMember())) yield
+            visitOwnedExpression(e.ruleArgument().ruleArgumentValue().ruleOwnedExpression())
+        else ISZ()
+      return AST.Exp.Invoke(
+        receiverOpt = None(),
+        ident = AST.Exp.Ident(AST.Id(UIF.SysmlConstructorExpression, toSlangAttr(o)), toSlangResolvedAttr(o)),
+        rTypes = ISZ(),
+        targs = ISZ(),
+        args = typeName +: args,
+        attr = toSlangResolvedAttr(o))
     }
 
     def visitSequenceExpression(o: RuleSequenceExpressionContext): AST.Exp = {

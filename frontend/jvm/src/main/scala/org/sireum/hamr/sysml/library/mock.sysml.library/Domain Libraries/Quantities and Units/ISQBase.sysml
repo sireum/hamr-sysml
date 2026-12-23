@@ -13,4 +13,12 @@ standard library package ISQBase {
     }
 
     attribute def DurationUnit :> SimpleUnit;
+
+    // (in the standard library the ISQ's base quantities, e.g. T, the duration, are its members; here only T, which
+    // the AADL working group's AADL_Project uses, as isq.T)
+    attribute def SystemOfQuantities {
+        attribute T: Quantities::ScalarQuantityValue;
+    }
+
+    attribute isq: SystemOfQuantities;
 }
