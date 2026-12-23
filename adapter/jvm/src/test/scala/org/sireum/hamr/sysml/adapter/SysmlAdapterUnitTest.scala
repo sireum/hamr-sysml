@@ -39,6 +39,7 @@ class SysmlAdapterUnitTest extends TestSuite {
       |                    case c1 "a case": assume tempIn > 0 [i32]; guarantee cmd == 1 [i32];
       |                handle ping:
       |                    guarantee h1 "on event": last >= 0 [i32]; // a note
+      |                infoflow f1 "flow": from (tempIn), to (cmd);
       |            monitor
       |                guarantee m1: last >= 0 [i32];
       |                alert m1 on ping;
@@ -56,13 +57,19 @@ class SysmlAdapterUnitTest extends TestSuite {
     Z(text.codePointCount(0, j))
   }
 
+  /** the index of `text`, which must be accepted, normalize completely, and agree with the front end's GUMBO AST */
   def build(text: Predef.String): SysmlIndex = {
+    val uri = Some(String("fixture.sysml"))
+    val (topOpt, msgs) = SysmlFrontEnd_Ext.parse(uri, String(text))
+    assert(topOpt.nonEmpty, msgs.elements.mkString("\n"))
     val reporter = Reporter.create
-    val r = SysmlAdapter.parse(Some(String("fixture.sysml")), String(text), reporter)
-    assert(r.nonEmpty && !reporter.hasError, reporter.messages.elements.mkString("\n"))
-    val ix = r.get
+    val ix = SysmlIndex.build(SourceText.create(uri, String(text)), topOpt.get, reporter)
+    assert(!reporter.hasError, reporter.messages.elements.mkString("\n"))
     assert(ix.anomalies.isEmpty, ix.anomalies.elements.mkString("\n"))
     assert(ix.errorCount == 0 && ix.nodesWithoutPosition == 0)
+    val diffs = scala.collection.mutable.ArrayBuffer[Predef.String]()
+    SysmlGumboCrossCheck.check(ix, topOpt.get, (c, d) => diffs += s"$c: $d", (_, _) => ())
+    assert(diffs.isEmpty, diffs.mkString("\n"))
     ix
   }
 
@@ -131,7 +138,9 @@ class SysmlAdapterUnitTest extends TestSuite {
     assert(text(ix, h.nameSpan) == "ping" && text(ix, h.span).startsWith("handle ping:") && text(ix, h.span).endsWith("last >= 0 [i32];"))
     val h1 = one(ix.gumboClause(t.id, String("h1")))
     assert(h1.owner == h.id && text(ix, h1.descriptorSpanOpt.get) == "\"on event\"")
-    // (an infoflow crashes hamr/sysml's AST builder, see the acceptance test: read here by the GUMBO parser alone)
+    val f0 = one(ix.gumboClause(t.id, String("f1")))
+    assert(f0.kind == GumboClauseKind.InfoFlow && text(ix, f0.fromEnds(0)._2) == "tempIn" && text(ix, f0.toEnds(0)._2) == "cmd")
+    // (two sources, by the GUMBO parser alone)
     val fsrc = SourceText.create(None(), " compute infoflow f1 \"flow\": from (tempIn, x), to (cmd); ")
     val fa = GumboSyntax.parse(source = fsrc, body = Span(0, fsrc.size), dialect = GumboDialect.Sysml, isLibrary = F,
       uncertain = F, reporter = Reporter.create)
@@ -174,6 +183,98 @@ class SysmlAdapterUnitTest extends TestSuite {
     assert(!ok5 && s5 == Span(0, 4) && why5.value.contains("do not match"))
     val (_, ok6, why6) = SysmlIndex.normalize(src, toks, pos(1, 1, 1, 3, 1, 3))
     assert(!ok6 && why6.value.contains("not the start of a token"))
+    // `mergePos` positions keep their second part's end (Codex p5b #6): here a terminal's, its last character, kept
+    // (on two lines: not mistaken for a context and run through the `;`; on one: not mistaken for a single terminal)
+    val m = SourceText.create(None(), "g: a +\n  b;\nh: a + b;\n")
+    val mt = SysmlLexer.lex(m)
+    val (m1, mok1, _) = SysmlIndex.normalize(m, mt, pos(1, 3, 2, 2, 3, 7))
+    assert(mok1 && m.text(m1) == String("a +\n  b"))
+    val (m2, mok2, _) = SysmlIndex.normalize(m, mt, pos(3, 3, 3, 7, 15, 5))
+    assert(mok2 && m.text(m2) == String("a + b"))
+    // an end at neither form: not normalized
+    val (_, mok3, why3) = SysmlIndex.normalize(m, mt, pos(3, 3, 3, 5, 15, 5))
+    assert(!mok3 && why3.value.contains("neither"), why3)
+    // an end inside a token (its last character's column, but the token goes on)
+    val (_, mok4, why4) = SysmlIndex.normalize(src, toks, pos(1, 0, 1, 2, 0, 3))
+    assert(!mok4 && why4.value.contains("inside a token"), why4)
+  }
+
+  "the GUMBO cross-check allows only the front end's source-checked expression imprecisions" in {
+    val text = "g: (a) & (b);\nh: -128 [i8] <= x;\nk: ra#(0).g == x;\nm: (if c ? a else b) >= 0 [i8];\nn: a + b > c;\no: (a;\nt: (x) Release[0,5] y;\nu: Globally y;\n"
+    val src = SourceText.create(None(), String(text))
+    val toks = SysmlLexer.lex(src)
+    def sp(t: Predef.String, from: Int = 0): Span = {
+      val o = text.indexOf(t, from)
+      assert(o >= 0, t)
+      Span(o, t.length)
+    }
+    def at(s: Span): Option[message.Position] = Some(FlatPos(uriOpt = None(), beginLine32 = U32(1), beginColumn32 = U32(1),
+      endLine32 = U32(1), endColumn32 = U32(1), offset32 = U32(s.offset.toInt), length32 = U32(s.length.toInt)))
+    val norm = (p: message.Position) => (Span(p.offset, p.length), true)
+    // (the categories the comparison counts, the diffs it reports as "category: detail")
+    def run(ap: Option[message.Position], rp: Span): (Seq[Predef.String], Seq[Predef.String]) = {
+      val cs = scala.collection.mutable.ArrayBuffer[Predef.String]()
+      val ds = scala.collection.mutable.ArrayBuffer[Predef.String]()
+      SysmlGumboCrossCheck.predicate(src, toks, "p", "k", ap, rp, norm, (c, x) => ds += s"$c: $x", (c, _) => cs += c)
+      (cs.toSeq, ds.toSeq)
+    }
+    def allowed(ap: Option[message.Position], rp: Span, category: Predef.String): Unit = {
+      val (cs, ds) = run(ap, rp)
+      assert(ds.isEmpty && cs.size == 1 && cs.head.contains(category), (cs, ds))
+    }
+    def refused(ap: Option[message.Position], rp: Span, category: Predef.String): Unit = {
+      val (cs, ds) = run(ap, rp)
+      assert(cs.isEmpty && ds.size == 1 && ds.head.contains(category), (cs, ds))
+    }
+    val ite = sp("(if c ? a else b) >= 0 [i8]")
+    allowed(at(sp("(a) & (b)")), sp("(a) & (b)"), "p equal")
+    allowed(at(sp("a) & (b")), sp("(a) & (b)"), "the parentheses at its ends")
+    allowed(at(sp("128 [i8] <= x")), sp("-128 [i8] <= x"), "unary minus")
+    allowed(at(sp("g == x")), sp("ra#(0).g == x"), "feature chain's head")
+    allowed(at(sp("0 [i8]")), ite, "if-expression positioned at an operand")
+    allowed(None(), ite, "without an AST position (an if-expression)")
+    allowed(at(sp("Release")), sp("(x) Release[0,5] y"), "temporal expression positioned at its operator")
+    // what no category explains: an operand dropped, a span past the re-scan's, no position on a plain expression
+    refused(at(sp("b > c")), sp("a + b > c"), "p differs")
+    refused(at(sp("a + b > c;")), sp("a + b > c"), "outside the re-scan's")
+    refused(None(), sp("a + b > c"), "without an AST position")
+    // a temporal operator's name without its interval is no temporal expression
+    refused(at(sp("Globally")), sp("Globally y"), "p differs")
+    // a re-scan span the source contradicts: not followed by the end of an expression, unbalanced brackets
+    refused(at(sp("a + b")), sp("a + b"), "followed by '>'")
+    refused(at(sp("(a", text.indexOf("o: "))), sp("(a", text.indexOf("o: ")), "an unclosed bracket")
+    refused(at(sp("(a)")), sp("(a)"), "followed by '&'")
+    refused(at(sp("b)")), sp("b)"), "closed that it did not open")
+  }
+
+  "the GUMBO cross-check catches a tampered index: annex host and kind, predicate spans (Codex p5b #10)" in {
+    val text = "package P {\n  part def A {\n    language \"GUMBO\" /*{ compute guarantee g: x > 0 [i32]; }*/\n  }\n  part def B {\n    language \"GUMBO\" /*{ compute guarantee h: y > 0 [i32]; }*/\n  }\n}\n"
+    val ix = build(text)
+    val top = SysmlFrontEnd_Ext.parse(Some(String("fixture.sysml")), String(text))._1.get
+    def diffsOf(t: SysmlIndex): Seq[Predef.String] = {
+      val ds = scala.collection.mutable.ArrayBuffer[Predef.String]()
+      SysmlGumboCrossCheck.check(t, top, (c, d) => ds += s"$c: $d", (_, _) => ())
+      ds.toSeq
+    }
+    assert(diffsOf(ix).isEmpty)
+    val a0 = ix.symbols.elements.filter(_.isAnnex).head
+    val b = one(ix.definition(String("P::B")))
+    // the first annex re-hosted on B
+    assert(diffsOf(ix(symbols = ix.symbols((a0.id, a0(owner = b.id))))).exists(_.startsWith("annex host")))
+    // the annex re-scanned as a library
+    val (aid, ga) = ix.gumbo(0)
+    assert(aid == a0.id)
+    assert(diffsOf(ix(gumbo = ix.gumbo((Z(0), (aid, ga(isLibrary = T)))))).exists(_.startsWith("annex kind")))
+    // the guarantee's predicate: without its last token, and dropped
+    val gi = ga.clauses.elements.indexWhere(_.kind == GumboClauseKind.Guarantee)
+    val gc = ga.clauses(gi)
+    val e = gc.exprs(0)
+    def withExprs(es: ISZ[Span]): SysmlIndex =
+      ix(gumbo = ix.gumbo((Z(0), (aid, ga(clauses = ga.clauses((Z(gi), gc(exprs = es))))))))
+    val cut = diffsOf(withExprs(ISZ(Span(e.offset, e.length - 5))))
+    assert(cut.size == 1 && cut.head.startsWith("Guarantee predicate: re-scan span not an expression"), cut)
+    val gone = diffsOf(withExprs(ISZ()))
+    assert(gone.size == 1 && gone.head.startsWith("Guarantee predicate count"), gone)
   }
 
   "the minimal lexer follows the grammar's edge cases" in {
@@ -216,9 +317,31 @@ class SysmlAdapterUnitTest extends TestSuite {
     rejected(gumbo(" integration //* never closed assume a: x > 0 [i32]; "), "an unterminated note swallowing '}*/'")
     rejected("package P { part def T { rep r language \"GUMBO\" /*{ integration assume a: x; }*/ } }", "'rep' on a GUMBO annex")
     rejected("package P { part def T { ", "truncated")
-    // hamr/sysml's builder (`visitInfoFlowClause`) matches the clause's tokens from the ':' on and has no case for it:
-    // every SysML infoflow is a MatchError today. When that is fixed, this fails: move the clause into `fixture`.
-    rejected(gumbo(" compute infoflow f1: from (a), to (b); "), "an infoflow (a front-end bug)")
+    // (an infoflow was a MatchError in hamr/sysml's builder, `visitInfoFlowClause`, until Codex p5b; now accepted)
+    val flowOk = Reporter.create
+    assert(SysmlAdapter.parse(None(), String(gumbo(" compute infoflow f1: from (a), to (b, c); ")), flowOk).nonEmpty, flowOk.messages)
+  }
+
+  "the SysML dialect's names and notes, quoted qualified names, annexes in aliases (Codex p5b #3, #4, #5)" in {
+    // `//` right before a line feed takes the next line: the front end never sees `hidden`, nor does the re-scan
+    val ix = build("package P {\n  part def T {\n    language \"GUMBO\" /*{\n      state\n        __s: Base_Types::Integer_32;\n      compute //\n        guarantee hidden: __s > 0 [i32];\n        guarantee live: __s >= 0 [i32];\n    }*/\n  }\n}\n")
+    val t = one(ix.definition(String("P::T")))
+    assert(ix.gumboClause(t.id, String("hidden")).isEmpty && ix.gumboClause(t.id, String("live")).size == 1)
+    // `__s`: one name (SysML's RULE_ID allows `_` anywhere)
+    assert(one(ix.gumboClause(t.id, String("__s"))).kind == GumboClauseKind.StateVar)
+    // an unrestricted name may span lines (by the GUMBO parser alone)
+    val q = SourceText.create(None(), " compute guarantee g: 'a\nb' == 1 [i32]; ")
+    val qa = GumboSyntax.parse(source = q, body = Span(0, q.size), dialect = GumboDialect.Sysml, isLibrary = F,
+      uncertain = F, reporter = Reporter.create)
+    assert(qa.lexErrors == 0 && qa.parseErrors == 0 && qa.clause(String("g")).size == 1)
+    // a `::` or `:` inside an unrestricted name does not separate a qualified name
+    val qn = build("package P {\n  part def 'a:b';\n  part def 'x::y';\n}\n")
+    assert(qn.definition(String("P::'a:b'")).size == 1 && qn.definition(String("'x::y'")).size == 1)
+    assert(SysmlIndex.lastSegment(String("P::'x::y'")) == String("'x::y'") && SysmlIndex.lastSegment(String("'a\\'::b'")) == String("'a\\'::b'"))
+    // an annex in an alias's annotations belongs to the declaration holding the alias
+    val al = build("package P {\n  alias a for P {\n    language \"GUMBO\" /*{ compute guarantee g: true; }*/\n  }\n}\n")
+    val p = one(al.packageNamed(String("P")))
+    assert(one(al.annexes(p.id)).kind == SysmlSymbolKind.GumboSubclause && al.gumboClause(p.id, String("g")).size == 1)
   }
 
   "CRLF line ends: the same declarations and clauses, spans shifted by the carriage returns" in {

@@ -3275,6 +3275,7 @@ case class SysMLAstBuilder(val uriOpt: Option[String],
               } else {
                 tos = tos :+ id
               }
+            case _ => // ':', 'from', '(', ',', ')', ';': only the endpoints and 'to' matter
           }
         case _ =>
       }

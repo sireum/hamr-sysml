@@ -36,7 +36,8 @@ import org.sireum.message.{Position, Reporter}
 // written `<n>`, when there is no name), at `nameSpanOpt`; `qualifiedName` joins the names of its owners and its own
 // with `::`. `span` is the whole declaration in the source, from its first token through the end of its last (a
 // definition or usage through its `}` or `;`; an annex from `language` through `}*/`); `bodySpanOpt` is an annex's
-// text between `/*{` and `}*/`. `owner` is the declaration it is in, -1 at file level. `direction` is a usage's
+// text between `/*{` and `}*/`. `owner` is the declaration it is in, -1 at file level (an annex in the
+// annotations of an import or alias: the declaration holding that import or alias). `direction` is a usage's
 // `in`, `out`, or `inout` (empty if none); `typeName` what a usage is typed by (`: T`, its first typing, `::`-joined;
 // empty if none). `uncertain` marks a declaration whose front-end position did not normalize (`SysmlIndex.anomalies`
 // says why), whose span is then the front end's as given.
@@ -163,11 +164,9 @@ import org.sireum.message.{Position, Reporter}
   }
 
   /** the symbols, of the kinds `ok`, whose qualified name is `qualifiedName` or ends with `::qualifiedName` (`T`,
-    * `P::T`, `P::T::p`) */
+    * `P::T`, `P::T::p`; a `::` inside an unrestricted name `'…'` does not separate) */
   @pure def qualified(qualifiedName: String, ok: SysmlSymbolKind.Type => B @pure): ISZ[SysmlSymbol] = {
-    val so = ops.StringOps(qualifiedName)
-    val i = so.lastIndexOf(':')
-    val last: String = if (i >= 0) so.substring(i + 1, so.size) else qualifiedName
+    val last = SysmlIndex.lastSegment(qualifiedName)
     val suffix = st"::$qualifiedName".render
     return for (s <- named(last, ok) if s.qualifiedName == qualifiedName || ops.StringOps(s.qualifiedName).endsWith(suffix)) yield s
   }
@@ -219,16 +218,21 @@ object SysmlIndex {
   }
 
   /** The front end's position `pos` as a span of `source` ending at its last token's end (§7.11 span normalization),
-    * and whether it normalized. The front end gives a rule context's position from its first token's start to its last
-    * token's *start* (a one-token context has length 0), with 0-based columns, and a terminal's exactly, on its first
-    * line; on one line the two differ in the end column (a context's is at the start of its last token, a terminal's
-    * at its last character). A context's span is extended to the end of the token at its end; a terminal's is kept.
-    * Not normalized (the span as given): a position whose line and column disagree with its offset, or that does not
-    * start (or, for a context, end) at a token of `tokens`, or (a terminal) end at its token's end. */
+    * whether it normalized, and why not. The front end writes positions three ways (`SysMLAstBuilder.toPosOpt`,
+    * `toPosOptT`, `SlangUtil.mergePos`), told apart by their end line and column (0-based columns):
+    *  - at the span's last character: a terminal, or a position merged with one (`mergePos` keeps the second part's
+    *    end): kept, if a token ends there;
+    *  - a terminal on its first line (`toPosOptT` never moves to the line a multi-line token ends on), one token: kept;
+    *  - at the start of the span's end, where a token starts: a rule context, which runs from its first token's start to
+    *    its last token's start (a one-token context has length 0), extended through that token.
+    *
+    * Anything else is not normalized, the span kept as given: a beginning whose line and column disagree with its
+    * offset, a beginning not at a token start, an end at neither form, or an end inside a token. */
   @pure def normalize(source: SourceText, tokens: SysmlTokens, pos: Position): (Span, B, String) = {
     val offset = pos.offset
+    val stop = offset + pos.length
     val asGiven = Span(offset, pos.length)
-    if (offset < 0 || offset > source.size || source.lineOf(offset) != pos.beginLine ||
+    if (offset < 0 || stop > source.size || source.lineOf(offset) != pos.beginLine ||
       source.columnOf(offset) != pos.beginColumn + 1) {
       return (asGiven, F, s"line ${pos.beginLine} and column ${pos.beginColumn} (0-based) do not match offset $offset")
     }
@@ -236,18 +240,48 @@ object SysmlIndex {
     if (k < 0) {
       return (asGiven, F, s"offset $offset is not the start of a token")
     }
-    val isTerminal = pos.length > 0 && pos.endLine == pos.beginLine && pos.endColumn == pos.beginColumn + pos.length - 1
-    if (isTerminal) {
-      if (tokens.ends(k) != offset + pos.length) {
-        return (asGiven, F, s"the terminal at $offset does not end at its token's end")
+    if (pos.length > 0 && source.lineOf(stop - 1) == pos.endLine && source.columnOf(stop - 1) == pos.endColumn + 1) {
+      if (tokens.endsAt(stop) < 0) {
+        return (asGiven, F, s"the position at $offset ends inside a token ($stop)")
       }
       return (asGiven, T, "")
     }
-    val ks = tokens.indexAt(offset + pos.length)
-    if (ks < 0) {
-      return (asGiven, F, s"the context at $offset does not end at the start of a token (${offset + pos.length})")
+    if (pos.length > 0 && pos.endLine == pos.beginLine && pos.endColumn == pos.beginColumn + pos.length - 1 &&
+      tokens.ends(k) == stop) {
+      return (asGiven, T, "")
     }
-    return (Span(offset, tokens.ends(ks) - offset), T, "")
+    if (stop < source.size && source.lineOf(stop) == pos.endLine && source.columnOf(stop) == pos.endColumn + 1) {
+      val ks = tokens.indexAt(stop)
+      if (ks < 0) {
+        return (asGiven, F, s"the context at $offset does not end at the start of a token ($stop)")
+      }
+      return (Span(offset, tokens.ends(ks) - offset), T, "")
+    }
+    return (asGiven, F, s"the end of the position at $offset (line ${pos.endLine}, column ${pos.endColumn}, 0-based) is neither its last character nor the start of its last token")
+  }
+
+  /** the last segment of a qualified name: what follows its last `::` outside an unrestricted name `'…'` (whose
+    * escapes `\'` and `\\` are skipped), or all of it */
+  @pure def lastSegment(qualifiedName: String): String = {
+    val cis = conversions.String.toCis(qualifiedName)
+    var quoted = F
+    var start: Z = 0
+    var i: Z = 0
+    while (i < cis.size) {
+      val c = cis(i)
+      if (quoted && c == '\\' && i + 1 < cis.size) {
+        i = i + 2
+      } else {
+        if (c == '\'') {
+          quoted = !quoted
+        } else if (!quoted && c == ':' && i + 1 < cis.size && cis(i + 1) == ':') {
+          start = i + 2
+          i = i + 1
+        }
+        i = i + 1
+      }
+    }
+    return ops.StringOps.Ext.nativeSubstring(cis, start, cis.size)
   }
 
   @strictpure def directionText(d: Option[SysmlAst.FeatureDirection.Type]): String =
@@ -392,12 +426,15 @@ object SysmlIndex {
         definition(SysmlSymbolKind.MetadataDefinition, d.identification, d.posOpt, d.bodyItems, owner, ownerName,
           reporter)
       case d: SysmlAst.EnumerationDefinition =>
-        // (its values are not indexed; its annotations are met)
+        // (its values are not indexed; their bodies and its annotations are walked)
         val id = add(kind = SysmlSymbolKind.EnumerationDefinition, idOpt = d.identification, posOpt = d.posOpt,
           owner = owner, ownerName = ownerName, direction = "", typeName = "")
         val (o, on): (Z, String) = if (id >= 0) (id, symbols.data(id).qualifiedName) else (owner, ownerName)
         for (a <- d.annotations) {
           node(a, o, on, reporter)
+        }
+        for (v <- d.enumValues) {
+          items(v.definitionBodyItems, o, on, reporter)
         }
       case u: SysmlAst.PartUsage =>
         usage(SysmlSymbolKind.PartUsage, u.commonUsageElements, occurrenceDirection(u.occurrenceUsagePrefix), owner,
@@ -422,12 +459,28 @@ object SysmlIndex {
           owner, ownerName, reporter)
       case g: SysmlAst.GumboAnnotation =>
         annex(g, owner, ownerName, reporter)
-      case _ =>
-        nodes = nodes + 1
-        others = others + 1
-        if (e.posOpt.isEmpty) {
-          nodesWithoutPosition = nodesWithoutPosition + 1
+      case i: SysmlAst.Import =>
+        // (not indexed; its annotations belong to the declaration holding it)
+        other(e)
+        for (a <- i.annotations) {
+          node(a, owner, ownerName, reporter)
         }
+      case a: SysmlAst.AliasMember =>
+        other(e)
+        for (an <- a.annotations) {
+          node(an, owner, ownerName, reporter)
+        }
+      case _ =>
+        other(e)
+    }
+  }
+
+  /** a node met but not indexed */
+  def other(e: SysmlAst.AttrNode): Unit = {
+    nodes = nodes + 1
+    others = others + 1
+    if (e.posOpt.isEmpty) {
+      nodesWithoutPosition = nodesWithoutPosition + 1
     }
   }
 

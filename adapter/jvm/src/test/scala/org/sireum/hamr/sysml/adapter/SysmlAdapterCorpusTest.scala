@@ -2,8 +2,6 @@ package org.sireum.hamr.sysml.adapter
 
 import org.sireum._
 import org.sireum.hamr.codegen.common.parsers.{SourceText, Span}
-import org.sireum.hamr.codegen.common.parsers.gumbo.{GumboAnnex, GumboClause, GumboClauseKind}
-import org.sireum.hamr.ir._
 import org.sireum.message.Reporter
 import org.sireum.test.TestSuite
 
@@ -12,9 +10,10 @@ import org.sireum.test.TestSuite
   * included), which hamr/sysml must accept and the adapter index with no anomaly and no GUMBO error; and, reported only,
   * those of hamr/sysml's front-end test resources (the OMG examples and the standard library among them, much of it
   * beyond the subset hamr/sysml reads). Criterion 2 on the AST: files accepted, declarations indexed, GUMBO annexes
-  * re-scanned, AST nodes without positions. Criterion 4: each annex's re-scan holds exactly the GUMBO clauses the front
-  * end's AST holds (kind, id, owner), each spanning what the AST's normalized position spans, with the same descriptor,
-  * infoflow endpoints, and handler port. Criterion 9: the adapter's time (lexing, normalization, index, re-scan),
+  * re-scanned, AST nodes without positions. Criterion 4 (`SysmlGumboCrossCheck`): each annex's host and kind, and its
+  * re-scan holding exactly the GUMBO clauses the front end's AST holds (kind, id, owner), each spanning what the AST's
+  * normalized position spans, with the same descriptor, predicates, infoflow endpoints, `modifies` lists, and schema
+  * elements. Criterion 9: the adapter's time (lexing, normalization, index, re-scan),
   * measured apart from the front end's, and its growth on generated files. */
 class SysmlAdapterCorpusTest extends TestSuite {
 
@@ -44,173 +43,6 @@ class SysmlAdapterCorpusTest extends TestSuite {
     r.toVector
   }
 
-  // ---------------------------------------------------------------------------------------- the AST's GUMBO clauses
-
-  /** a GUMBO clause as the front end's AST has it: kind, id (or what it names), owner path, position, descriptor,
-    * infoflow endpoints */
-  case class AstClause(kind: GumboClauseKind.Type, name: Predef.String, owner: Predef.String,
-                       posOpt: Option[message.Position], descriptor: scala.Option[Predef.String],
-                       from: Seq[Option[message.Position]], to: Seq[Option[message.Position]])
-
-  def desc(d: Option[String]): scala.Option[Predef.String] = if (d.isEmpty) scala.None else scala.Some(d.get.value)
-
-  def astClauses(n: GclSymbol): Vector[AstClause] = {
-    val r = scala.collection.mutable.ArrayBuffer[AstClause]()
-    def spec(s: GclSpec, owner: Predef.String): Unit = s match {
-      case a: GclAssume => r += AstClause(GumboClauseKind.Assume, a.id.value, owner, a.posOpt, desc(a.descriptor), Nil, Nil)
-      case g: GclGuarantee => r += AstClause(GumboClauseKind.Guarantee, g.id.value, owner, g.posOpt, desc(g.descriptor), Nil, Nil)
-      case i: GclInvariant => r += AstClause(GumboClauseKind.Invariant, i.id.value, owner, i.posOpt, desc(i.descriptor), Nil, Nil)
-      case _ =>
-    }
-    def cas(c: GclCaseStatement, owner: Predef.String): Unit =
-      r += AstClause(GumboClauseKind.Case, c.id.value, owner, c.posOpt, desc(c.descriptor), Nil, Nil)
-    def flow(f: InfoFlowClause, owner: Predef.String): Unit =
-      r += AstClause(GumboClauseKind.InfoFlow, f.id.value, owner, f.posOpt, desc(f.descriptor),
-        f.from.elements.map(_.posOpt), f.to.elements.map(_.posOpt))
-    def method(m: GclMethod, owner: Predef.String): Unit =
-      r += AstClause(GumboClauseKind.Function, m.id.value, owner, m.posOpt, scala.None, Nil, Nil)
-    n match {
-      case l: GclLib => for (m <- l.methods) method(m, "functions")
-      case s: GclSubclause =>
-        for (v <- s.state) r += AstClause(GumboClauseKind.StateVar, v.name.value, "state", v.posOpt, scala.None, Nil, Nil)
-        for (m <- s.methods) method(m, "functions")
-        for (i <- s.invariants) spec(i, "invariants")
-        for (i <- s.integration.toIS; sp <- i.specs) spec(sp, "integration")
-        for (i <- s.initializes.toIS) {
-          for (g <- i.guarantees) spec(g, "initialize")
-          for (f <- i.flows) flow(f, "initialize")
-        }
-        for (c <- s.compute.toIS) {
-          for (a <- c.assumes) spec(a, "compute")
-          for (g <- c.guarantees) spec(g, "compute")
-          for (k <- c.cases) cas(k, "compute")
-          for (h <- c.handlers) {
-            val port = h.port match {
-              case id: lang.ast.Exp.Ident => id.id.value.value
-              case e => e.string.value
-            }
-            r += AstClause(GumboClauseKind.Handler, port, "compute", h.posOpt, scala.None, Nil, Nil)
-            val o = s"compute/handle $port"
-            for (a <- h.assumes) spec(a, o)
-            for (g <- h.guarantees) spec(g, o)
-            for (k <- h.cases) cas(k, o)
-          }
-          for (f <- c.flows) flow(f, "compute")
-        }
-        for (m <- s.monitor.toIS) {
-          for (g <- m.guarantees) spec(g, "monitor")
-          for (a <- m.alerts) r += AstClause(GumboClauseKind.Alert, a.guaranteeId.value, "monitor", a.posOpt, scala.None, Nil, Nil)
-        }
-        for (c <- s.compositions) {
-          r += AstClause(GumboClauseKind.Composition, c.id.value, "", c.posOpt, scala.None, Nil, Nil)
-          val o = s"composition ${c.id.value}"
-          for (a <- c.componentAliases) r += AstClause(GumboClauseKind.ComponentAlias, a.name.value, o, a.posOpt, scala.None, Nil, Nil)
-          for (a <- c.portAliases) r += AstClause(GumboClauseKind.PortAlias, a.name.value, o, a.posOpt, scala.None, Nil, Nil)
-          for (a <- c.stateVarAliases) r += AstClause(GumboClauseKind.StateAlias, a.name.value, o, a.posOpt, scala.None, Nil, Nil)
-          for (p <- c.properties) {
-            r += AstClause(GumboClauseKind.Property, p.id.value, o, p.posOpt, desc(p.descriptor), Nil, Nil)
-          }
-        }
-      case _ =>
-    }
-    r.toVector
-  }
-
-  /** the GUMBO annotations of `top`, in source order */
-  def astAnnexes(top: SysmlAst.TopUnit): Vector[GclSymbol] = {
-    val r = scala.collection.mutable.ArrayBuffer[GclSymbol]()
-    def items(es: Seq[SysmlAst.AttrNode]): Unit = for (e <- es) e match {
-      case g: SysmlAst.GumboAnnotation => r += g.gumboNode
-      case p: SysmlAst.Package => items(p.packageElements.elements)
-      case d: SysmlAst.PartDefinition => items(d.bodyItems.elements)
-      case d: SysmlAst.PortDefinition => items(d.bodyItems.elements)
-      case d: SysmlAst.ConnectionDefinition => items(d.bodyItems.elements)
-      case d: SysmlAst.AttributeDefinition => items(d.bodyItems.elements)
-      case d: SysmlAst.InterfaceDefinition => items(d.bodyItems.elements)
-      case d: SysmlAst.AllocationDefinition => items(d.bodyItems.elements)
-      case d: SysmlAst.MetadataDefinition => items(d.bodyItems.elements)
-      case d: SysmlAst.EnumerationDefinition => items(d.annotations.elements)
-      case u: SysmlAst.UsageElement => items(u.commonUsageElements.definitionBodyItems.elements)
-      case _ =>
-    }
-    items(top.packageBodyElements.elements)
-    r.toVector
-  }
-
-  /** the re-scan's owner path of clause `c` (as `astClauses` writes it) */
-  def ownerPath(a: GumboAnnex, c: GumboClause): Predef.String = {
-    if (c.owner < 0) return ""
-    val o = a.clauses(c.owner)
-    o.kind match {
-      case GumboClauseKind.Section => o.key.value
-      case GumboClauseKind.Handler => s"compute/handle ${o.name.value}"
-      case GumboClauseKind.Composition => s"composition ${o.name.value}"
-      case _ => s"${o.kind}:${o.name.value}"
-    }
-  }
-
-  /** the kinds the AST compares (schema elements and bindings have no id the AST keeps; `modifies` none at all) */
-  val compared: scala.collection.immutable.Set[GumboClauseKind.Type] = scala.collection.immutable.Set(
-    GumboClauseKind.StateVar, GumboClauseKind.Function, GumboClauseKind.Invariant, GumboClauseKind.Assume,
-    GumboClauseKind.Guarantee, GumboClauseKind.Case, GumboClauseKind.Handler, GumboClauseKind.InfoFlow,
-    GumboClauseKind.Alert, GumboClauseKind.Composition, GumboClauseKind.ComponentAlias, GumboClauseKind.PortAlias,
-    GumboClauseKind.StateAlias, GumboClauseKind.Property)
-
-  /** the differences between annex `a` (re-scanned) and the AST's clauses of the same annex, by category */
-  def crossCheck(src: SourceText, toks: SysmlTokens, a: GumboAnnex, ast: Vector[AstClause],
-                 diffs: (Predef.String, Predef.String) => Unit, counts: (Predef.String, Int) => Unit): Unit = {
-    val rescan = a.clauses.elements.filter(c => compared.contains(c.kind))
-    val byKey = rescan.groupBy(c => (c.kind, c.key.value, ownerPath(a, c)))
-    val astKeys = ast.groupBy(c => (c.kind, c.name, c.owner))
-    for ((k, cs) <- astKeys) {
-      val rs = byKey.getOrElse(k, Vector())
-      if (rs.size != cs.size) diffs("count", s"$k: AST ${cs.size}, re-scan ${rs.size}")
-    }
-    for ((k, rs) <- byKey if !astKeys.contains(k)) diffs("count", s"$k: AST 0, re-scan ${rs.size}")
-    for ((k, cs) <- astKeys; rs = byKey.getOrElse(k, Vector()) if rs.size == cs.size; (c, r) <- cs.zip(rs)) {
-      counts(s"clauses compared", 1)
-      c.posOpt match {
-        case Some(p) =>
-          val (sp, ok, why) = SysmlIndex.normalize(src, toks, p)
-          if (!ok) diffs(s"${c.kind} position does not normalize", s"$k: $why")
-          else if (sp == r.span) counts(s"${c.kind} span equal", 1)
-          else if (c.kind == GumboClauseKind.Function && endsWithSemi(src, toks, sp, r.span))
-            counts("Function span equal but for its ';' (the AST's function is ruleSlangDefDef, without ruleFuncSpec's ';')", 1)
-          else diffs(s"${c.kind} span differs", s"$k: AST ${src.pos(sp)} '${abbrev(src.text(sp))}', re-scan ${src.pos(r.span)} '${abbrev(src.text(r.span))}'")
-        case _ => diffs(s"${c.kind} without position", s"$k")
-      }
-      val rd: scala.Option[Predef.String] = r.descriptorSpanOpt match {
-        case Some(d) => val t = src.text(d).value; scala.Some(t.substring(1, t.length - 1))
-        case _ => scala.None
-      }
-      if (rd != c.descriptor) diffs(s"${c.kind} descriptor differs", s"$k: AST ${c.descriptor}, re-scan $rd")
-      else if (rd.nonEmpty) counts("descriptors equal", 1)
-      if (c.kind == GumboClauseKind.InfoFlow) {
-        val ends = (c.from, r.fromEnds.elements.map(_._2)) :: (c.to, r.toEnds.elements.map(_._2)) :: Nil
-        for ((as, rs2) <- ends) {
-          if (as.size != rs2.size) diffs("infoflow endpoint count", s"$k")
-          else for ((ap, rsp) <- as.zip(rs2)) ap match {
-            case Some(p) =>
-              val (sp, _, _) = SysmlIndex.normalize(src, toks, p)
-              if (sp == rsp) counts("infoflow endpoints equal", 1) else diffs("infoflow endpoint differs", s"$k: AST ${src.pos(sp)}, re-scan ${src.pos(rsp)}")
-            case _ => diffs("infoflow endpoint without position", s"$k")
-          }
-        }
-      }
-    }
-  }
-
-  /** whether `rescan` is `ast` and the `;` token right after it */
-  def endsWithSemi(src: SourceText, toks: SysmlTokens, ast: Span, rescan: Span): Boolean = {
-    val k = toks.firstAtOrAfter(ast.end)
-    k < toks.size && rescan.offset == ast.offset && src.text(toks.span(k)) == String(";") && toks.ends(k) == rescan.end
-  }
-
-  def abbrev(s: String): Predef.String = {
-    val t = s.value.replace("\n", "⏎")
-    if (t.length <= 60) t else t.substring(0, 28) + " … " + t.substring(t.length - 28)
-  }
-
   // ---------------------------------------------------------------------------------------------------- the run
 
   case class FileResult(path: Os.Path, accepted: Boolean, firstError: Predef.String, index: scala.Option[SysmlIndex],
@@ -231,14 +63,7 @@ class SysmlAdapterCorpusTest extends TestSuite {
         val t3 = System.nanoTime
         val diffs = scala.collection.mutable.ArrayBuffer[(Predef.String, Predef.String)]()
         val counts = scala.collection.mutable.HashMap[Predef.String, Int]()
-        val asts = astAnnexes(top)
-        val annexSyms = ix.symbols.elements.filter(_.isAnnex)
-        if (asts.size != annexSyms.size) diffs += (("annex count", s"AST ${asts.size}, index ${annexSyms.size}"))
-        for ((g, s) <- asts.zip(annexSyms)) ix.gumboOf(s.id) match {
-          case Some(a) => crossCheck(ix.source, ix.tokens, a, astClauses(g), (c, d) => diffs += ((c, d)),
-            (c, n) => counts(c) = counts.getOrElse(c, 0) + n)
-          case _ => diffs += (("annex not re-scanned", s.qualifiedName.value))
-        }
+        SysmlGumboCrossCheck.check(ix, top, (c, d) => diffs += ((c, d)), (c, n) => counts(c) = counts.getOrElse(c, 0) + n)
         for (m <- reporter.messages) diffs += (("GUMBO re-scan message", m.toString))
         FileResult(f, accepted = true, "", scala.Some(ix), t1 - t0, t3 - t2, diffs.toVector, counts.toMap)
       case _ =>

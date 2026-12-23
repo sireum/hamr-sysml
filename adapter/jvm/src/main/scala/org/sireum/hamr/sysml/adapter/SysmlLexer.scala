@@ -55,6 +55,21 @@ import org.sireum.hamr.codegen.common.parsers.{SourceText, Span}
     return lo
   }
 
+  /** the index of the token ending at `offset`, or -1 (`ends` ascends as `starts` does) */
+  @pure def endsAt(offset: Z): Z = {
+    var lo: Z = 0
+    var hi: Z = ends.size
+    while (lo < hi) {
+      val mid = (lo + hi) / 2
+      if (ends(mid) < offset) {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
+    }
+    return if (lo < ends.size && ends(lo) == offset) lo else -1
+  }
+
   @strictpure def span(k: Z): Span = Span(starts(k), ends(k) - starts(k))
 }
 
