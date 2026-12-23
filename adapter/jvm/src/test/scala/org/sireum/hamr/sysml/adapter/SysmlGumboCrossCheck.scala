@@ -21,16 +21,17 @@ object SysmlGumboCrossCheck {
                        preds: Seq[Option[message.Position]],
                        from: Seq[Option[message.Position]], to: Seq[Option[message.Position]])
 
-  /** what an annex holds besides its clauses: `modifies` expressions by owner, schema elements by composition */
+  /** what an annex holds besides its clauses: `modifies` expressions by owner, schema elements (each described, with
+    * its position) by composition */
   case class AstExtras(modifies: scala.collection.immutable.Map[Predef.String, Seq[Option[message.Position]]],
-                       schema: scala.collection.immutable.Map[Predef.String, Seq[Predef.String]])
+                       schema: scala.collection.immutable.Map[Predef.String, Seq[(Predef.String, Option[message.Position])]])
 
   def desc(d: Option[String]): scala.Option[Predef.String] = if (d.isEmpty) scala.None else scala.Some(d.get.value)
 
   def astClauses(n: GclSymbol): (Vector[AstClause], AstExtras) = {
     val r = scala.collection.mutable.ArrayBuffer[AstClause]()
     val mods = scala.collection.mutable.LinkedHashMap[Predef.String, Seq[Option[message.Position]]]()
-    val schema = scala.collection.mutable.LinkedHashMap[Predef.String, Seq[Predef.String]]()
+    val schema = scala.collection.mutable.LinkedHashMap[Predef.String, Seq[(Predef.String, Option[message.Position])]]()
     def c(kind: GumboClauseKind.Type, name: String, owner: Predef.String, posOpt: Option[message.Position],
           d: Option[String], preds: Seq[Option[message.Position]]): Unit =
       r += AstClause(kind, name.value, owner, posOpt, desc(d), preds, Nil, Nil)
@@ -50,10 +51,11 @@ object SysmlGumboCrossCheck {
     def modifies(owner: Predef.String, es: ISZ[lang.ast.Exp]): Unit =
       if (es.nonEmpty) mods(owner) = mods.getOrElse(owner, Seq()) ++ es.elements.map(_.posOpt)
     def schemaElems(comp: Predef.String, es: ISZ[GclSchemaElement]): Unit = for (e <- es) e match {
-      case l: GclSchemaLabel => schema(comp) = schema.getOrElse(comp, Seq()) :+ s"label ${l.id.value}"
+      case l: GclSchemaLabel => schema(comp) = schema.getOrElse(comp, Seq()) :+ ((s"label ${l.id.value}", l.posOpt))
       case cr: GclSchemaComponentRef =>
         val lbl = if (cr.occurrenceLabelOpt.isEmpty) "" else s" @ ${cr.occurrenceLabelOpt.get.value}"
-        schema(comp) = schema.getOrElse(comp, Seq()) :+ s"ref ${cr.component.name.elements.map(_.value).mkString("::")}$lbl"
+        schema(comp) = schema.getOrElse(comp, Seq()) :+
+          ((s"ref ${cr.component.name.elements.map(_.value).mkString("::")}$lbl", cr.posOpt))
       case sj: GclSchemaSplitJoin => for (b <- sj.branches) schemaElems(comp, b.elements)
       case _ =>
     }
@@ -119,35 +121,37 @@ object SysmlGumboCrossCheck {
     (r.toVector, AstExtras(mods.toMap, schema.toMap))
   }
 
-  /** the GUMBO annotations of `top` in source order, each with its host's qualified name */
-  def astAnnexes(top: SysmlAst.TopUnit): Vector[(GclSymbol, Predef.String)] = {
-    val r = scala.collection.mutable.ArrayBuffer[(GclSymbol, Predef.String)]()
+  /** the GUMBO annotations of `top` in source order, each with its host's qualified name and position (none at file
+    * level) */
+  def astAnnexes(top: SysmlAst.TopUnit): Vector[(GclSymbol, Predef.String, Option[message.Position])] = {
+    val r = scala.collection.mutable.ArrayBuffer[(GclSymbol, Predef.String, Option[message.Position])]()
     def nameOf(idOpt: Option[SysmlAst.Identification]): Predef.String = idOpt match {
       case Some(i) => if (i.name.nonEmpty) i.name.get.value.value else if (i.shortName.nonEmpty) s"<${i.shortName.get.value.value}>" else ""
       case _ => ""
     }
     def q(host: Predef.String, n: Predef.String): Predef.String = if (host.isEmpty) n else s"$host::$n"
-    def items(es: Seq[SysmlAst.AttrNode], host: Predef.String): Unit = for (e <- es) e match {
-      case g: SysmlAst.GumboAnnotation => r += ((g.gumboNode, host))
-      case p: SysmlAst.Package => items(p.packageElements.elements, q(host, nameOf(p.identification)))
-      case d: SysmlAst.PartDefinition => items(d.bodyItems.elements, q(host, nameOf(d.identification)))
-      case d: SysmlAst.PortDefinition => items(d.bodyItems.elements, q(host, nameOf(d.identification)))
-      case d: SysmlAst.ConnectionDefinition => items(d.bodyItems.elements, q(host, nameOf(d.identification)))
-      case d: SysmlAst.AttributeDefinition => items(d.bodyItems.elements, q(host, nameOf(d.identification)))
-      case d: SysmlAst.InterfaceDefinition => items(d.bodyItems.elements, q(host, nameOf(d.identification)))
-      case d: SysmlAst.AllocationDefinition => items(d.bodyItems.elements, q(host, nameOf(d.identification)))
-      case d: SysmlAst.MetadataDefinition => items(d.bodyItems.elements, q(host, nameOf(d.identification)))
+    def items(es: Seq[SysmlAst.AttrNode], host: Predef.String, hp: Option[message.Position]): Unit = for (e <- es) e match {
+      case g: SysmlAst.GumboAnnotation => r += ((g.gumboNode, host, hp))
+      case p: SysmlAst.Package => items(p.packageElements.elements, q(host, nameOf(p.identification)), p.posOpt)
+      case d: SysmlAst.PartDefinition => items(d.bodyItems.elements, q(host, nameOf(d.identification)), d.posOpt)
+      case d: SysmlAst.PortDefinition => items(d.bodyItems.elements, q(host, nameOf(d.identification)), d.posOpt)
+      case d: SysmlAst.ConnectionDefinition => items(d.bodyItems.elements, q(host, nameOf(d.identification)), d.posOpt)
+      case d: SysmlAst.AttributeDefinition => items(d.bodyItems.elements, q(host, nameOf(d.identification)), d.posOpt)
+      case d: SysmlAst.InterfaceDefinition => items(d.bodyItems.elements, q(host, nameOf(d.identification)), d.posOpt)
+      case d: SysmlAst.AllocationDefinition => items(d.bodyItems.elements, q(host, nameOf(d.identification)), d.posOpt)
+      case d: SysmlAst.MetadataDefinition => items(d.bodyItems.elements, q(host, nameOf(d.identification)), d.posOpt)
       case d: SysmlAst.EnumerationDefinition =>
         val h = q(host, nameOf(d.identification))
-        items(d.annotations.elements, h)
-        for (v <- d.enumValues) items(v.definitionBodyItems.elements, h)
-      case i: SysmlAst.Import => items(i.annotations.elements, host)
-      case a: SysmlAst.AliasMember => items(a.annotations.elements, host)
+        items(d.annotations.elements, h, d.posOpt)
+        for (v <- d.enumValues) items(v.definitionBodyItems.elements, h, d.posOpt)
+      case i: SysmlAst.Import => items(i.annotations.elements, host, hp)
+      case a: SysmlAst.AliasMember => items(a.annotations.elements, host, hp)
       case u: SysmlAst.UsageElement =>
-        items(u.commonUsageElements.definitionBodyItems.elements, q(host, nameOf(u.commonUsageElements.identification)))
+        items(u.commonUsageElements.definitionBodyItems.elements, q(host, nameOf(u.commonUsageElements.identification)),
+          u.commonUsageElements.attr.posOpt)
       case _ =>
     }
-    items(top.packageBodyElements.elements, "")
+    items(top.packageBodyElements.elements, "", None())
     r.toVector
   }
 
@@ -206,9 +210,21 @@ object SysmlGumboCrossCheck {
     val asts = astAnnexes(top)
     val annexSyms = ix.symbols.elements.filter(_.isAnnex)
     if (asts.size != annexSyms.size) diffs("annex count", s"AST ${asts.size}, index ${annexSyms.size}")
-    for (((g, host), s) <- asts.zip(annexSyms)) {
+    for (((g, host, hostPos), s) <- asts.zip(annexSyms)) {
       val hostIx = if (s.owner < 0) "" else ix.symbols(s.owner).qualifiedName.value
       if (hostIx != host) diffs("annex host", s"AST '$host', index '$hostIx'") else counts("annex hosts equal", 1)
+      // (the host by where it is, not only by name; the annex's own qualified name)
+      (hostPos, (s.owner >= 0).value) match {
+        case (Some(hp), true) =>
+          val (hs, ok) = norm(hp)
+          if (!ok || hs != ix.symbols(s.owner).span) diffs("annex host position", s"$host: AST ${src.pos(hs)}, index ${src.pos(ix.symbols(s.owner).span)}")
+          else counts("annex host positions equal", 1)
+        case (None(), false) =>
+        case _ => diffs("annex host position", s"$host: AST ${hostPos.nonEmpty}, index owner ${s.owner}")
+      }
+      val qn = if (host.isEmpty) "GUMBO" else s"$host::GUMBO"
+      if (s.qualifiedName.value != qn || s.name.value != "GUMBO") diffs("annex qualified name", s"AST host '$host', index '${s.qualifiedName}' ('${s.name}')")
+      else counts("annex qualified names equal", 1)
       val isLib = g.isInstanceOf[GclLib]
       if (isLib != (s.kind == SysmlSymbolKind.GumboLibrary)) diffs("annex kind", s"${s.qualifiedName}: AST library $isLib")
       ix.gumboOf(s.id) match {
@@ -236,6 +252,53 @@ object SysmlGumboCrossCheck {
       k = k + 1
     }
     r.toVector
+  }
+
+  /** the default-channel tokens from `b` to `e` with their spans, regular comments left out */
+  def tokSpans(src: SourceText, toks: SysmlTokens, b: Z, e: Z): Vector[(Predef.String, Span)] = {
+    val r = scala.collection.mutable.ArrayBuffer[(Predef.String, Span)]()
+    var k = toks.firstAtOrAfter(b)
+    while (k < toks.size && toks.ends(k) <= e) {
+      if (toks.kinds(k) != SysmlTokenKind.RegularComment) r += ((src.text(toks.span(k)).value, toks.span(k)))
+      k = k + 1
+    }
+    r.toVector
+  }
+
+  /** The expressions of the clause at `clause` (the AST's normalized span, or the re-scan's for `modifies`), from its
+    * delimiters alone (Codex p5c #1): `… : e ;` (an invariant, assume, guarantee, or binding: after its first `:` at
+    * bracket depth 0, through the token before its last `;`), `case … : (assume e1 ;)? guarantee e2 ;`, and
+    * `modifies e1, …, en ;` (split at the commas at depth 0). `Left` says why the clause does not have that shape. */
+  def clauseExprs(src: SourceText, toks: SysmlTokens, kind: GumboClauseKind.Type, clause: Span): scala.util.Either[Predef.String, Vector[Span]] = {
+    val ts = tokSpans(src, toks, clause.offset, clause.end)
+    if (ts.isEmpty || ts.last._1 != ";" || ts.last._2.end != clause.end) return scala.util.Left("does not end with its ';'")
+    val open = scala.collection.immutable.Set("(", "[", "{")
+    val close = scala.collection.immutable.Set(")", "]", "}")
+    val depth = ts.scanLeft(0)((d, t) => if (open.contains(t._1)) d + 1 else if (close.contains(t._1)) d - 1 else d)
+    // (`depth(i)`: the depth before token i)
+    def at0(i: Int): Boolean = depth(i) == 0
+    def range(a: Int, b: Int): scala.util.Either[Predef.String, Span] =
+      if (a >= b) scala.util.Left("an empty expression") else scala.util.Right(Span(ts(a)._2.offset, ts(b - 1)._2.end - ts(a)._2.offset))
+    val last = ts.size - 1
+    if (kind == GumboClauseKind.Modifies) {
+      if (ts.head._1 != "modifies") return scala.util.Left("does not start with 'modifies'")
+      val cuts = (1 until last).filter(i => at0(i) && (ts(i)._1 == "," || ts(i)._1 == ";"))
+      if (cuts.exists(i => ts(i)._1 == ";")) return scala.util.Left("a ';' inside")
+      val bounds = (0 +: cuts) :+ last
+      val es = bounds.sliding(2).map(w => range(w(0) + 1, w(1))).toVector
+      return es.collectFirst { case scala.util.Left(m) => scala.util.Left(m) }.getOrElse(scala.util.Right(es.collect { case scala.util.Right(x) => x }))
+    }
+    val colon = (0 until last).find(i => at0(i) && ts(i)._1 == ":")
+    if (colon.isEmpty) return scala.util.Left("no ':'")
+    val c = colon.get
+    if (kind == GumboClauseKind.Case) {
+      val hasAssume = c + 1 < last && ts(c + 1)._1 == "assume"
+      val g0 = if (hasAssume) (c + 2 until last).find(i => at0(i) && ts(i)._1 == ";").map(_ + 1) else scala.Some(c + 1)
+      if (g0.isEmpty || g0.get >= last || ts(g0.get)._1 != "guarantee") return scala.util.Left("no 'guarantee' after its ':' (or assume)")
+      val es = (if (hasAssume) Vector(range(c + 2, g0.get - 1)) else Vector()) :+ range(g0.get + 1, last)
+      return es.collectFirst { case scala.util.Left(m) => scala.util.Left(m) }.getOrElse(scala.util.Right(es.collect { case scala.util.Right(x) => x }))
+    }
+    range(c + 1, last).map(x => Vector(x))
   }
 
   /** Why the re-scan's expression `rp` is right, checked against the source alone: it starts and ends at token
@@ -335,9 +398,22 @@ object SysmlGumboCrossCheck {
       else if (rd.nonEmpty) counts("descriptors equal", 1)
       // predicates: the re-scan's opaque expression spans (without the whitespace at their ends) against the AST's
       if (c.preds.nonEmpty) {
-        val rps = r.exprs.elements.map(e => trim(src, e))
+        val rps = r.exprs.elements.map(e => trim(src, e)).toVector
+        val clauseSpan: scala.Option[Span] = c.posOpt match {
+          case Some(p) => val (sp, ok) = norm(p); if (ok) scala.Some(sp) else scala.None
+          case _ => scala.None
+        }
+        val expected = clauseSpan.map(cs => clauseExprs(src, toks, c.kind, cs))
         if (rps.size != c.preds.size) diffs(s"${c.kind} predicate count", s"$k: AST ${c.preds.size}, re-scan ${rps.size}")
-        else for ((ap, rp) <- c.preds.zip(rps)) predicate(src, toks, s"${c.kind} predicate", s"$k", ap, rp, norm, diffs, counts)
+        else expected match {
+          case scala.Some(scala.util.Left(why)) => diffs(s"${c.kind} clause not of its shape", s"$k: $why")
+          case scala.Some(scala.util.Right(es)) if es != rps =>
+            diffs(s"${c.kind} predicate is not the clause's expression", s"$k: from its delimiters ${es.map(e => abbrev(src.text(e)))}, re-scan ${rps.map(e => abbrev(src.text(e)))}")
+          case scala.Some(scala.util.Right(_)) =>
+            counts("predicates the clause's delimiters give", rps.size)
+            for ((ap, rp) <- c.preds.zip(rps)) predicate(src, toks, s"${c.kind} predicate", s"$k", ap, rp, norm, diffs, counts)
+          case _ => diffs(s"${c.kind} predicate without a clause span", s"$k")
+        }
       }
       if (c.kind == GumboClauseKind.InfoFlow) {
         for ((as, rs2) <- Seq((c.from, r.fromEnds.elements.map(_._2)), (c.to, r.toEnds.elements.map(_._2)))) {
@@ -357,7 +433,13 @@ object SysmlGumboCrossCheck {
                   norm: message.Position => (Span, Boolean),
                   diffs: (Predef.String, Predef.String) => Unit, counts: (Predef.String, Int) => Unit): Unit = {
     // `modifies`: the expressions per owner
-    val rmods = a.clauses.elements.filter(_.kind == GumboClauseKind.Modifies).groupBy(c => ownerPath(a, c))
+    val rmodClauses = a.clauses.elements.filter(_.kind == GumboClauseKind.Modifies)
+    for (m <- rmodClauses) clauseExprs(src, toks, GumboClauseKind.Modifies, m.span) match {
+      case scala.util.Right(es) if es == m.exprs.elements.map(e => trim(src, e)).toVector => counts("modifies expressions the clause's delimiters give", es.size)
+      case scala.util.Right(es) => diffs("modifies expression is not the clause's", s"${ownerPath(a, m)}: from its delimiters ${es.map(e => abbrev(src.text(e)))}")
+      case scala.util.Left(why) => diffs("modifies clause not of its shape", s"${ownerPath(a, m)}: $why")
+    }
+    val rmods = rmodClauses.groupBy(c => ownerPath(a, c))
       .map(p => (p._1, p._2.flatMap(_.exprs.elements.map(e => trim(src, e)))))
     for (o <- (rmods.keySet ++ extras.modifies.keySet).toSeq.sorted) {
       val as = extras.modifies.getOrElse(o, Seq())
@@ -366,19 +448,34 @@ object SysmlGumboCrossCheck {
       else for ((ap, rp) <- as.zip(rs)) predicate(src, toks, "modifies expression", o, ap, rp, norm, diffs, counts)
     }
     // schema elements: per composition, in order
-    val rschema = a.clauses.elements.filter(c => c.kind == GumboClauseKind.SchemaLabel || c.kind == GumboClauseKind.SchemaRef)
-      .groupBy(c => ownerPath(a, c)).map { case (o, cs) => (o, cs.map { c =>
-        if (c.kind == GumboClauseKind.SchemaLabel) s"label ${c.name.value}"
-        else {
-          val lbl = if (c.refs.size > 1) s" @ ${c.refs(1)._1.value}" else ""
-          s"ref ${c.name.value}$lbl"
-        }
-      }) }
+    val rschemaCs = a.clauses.elements.filter(c => c.kind == GumboClauseKind.SchemaLabel || c.kind == GumboClauseKind.SchemaRef)
+    def described(c: GumboClause): Predef.String =
+      if (c.kind == GumboClauseKind.SchemaLabel) s"label ${c.name.value}"
+      else {
+        val lbl = if (c.refs.size > 1) s" @ ${c.refs(1)._1.value}" else ""
+        s"ref ${c.name.value}$lbl"
+      }
+    // (each element's name and references are what their spans hold in the source)
+    for (c <- rschemaCs) {
+      val texts = (c.nameSpan +: c.refs.elements.map(_._2)).map(sp => src.text(sp).value.filterNot(_.isWhitespace))
+      val names = c.name.value +: c.refs.elements.map(_._1.value.filterNot(_.isWhitespace))
+      if (texts != names) diffs("schema element spans not its names", s"${described(c)}: ${texts.mkString(", ")}")
+    }
+    val rschema = rschemaCs.groupBy(c => ownerPath(a, c))
     for (o <- (rschema.keySet ++ extras.schema.keySet).toSeq.sorted) {
       val as = extras.schema.getOrElse(o, Seq())
-      val rs = rschema.getOrElse(o, Seq())
-      if (as != rs) diffs("schema elements differ", s"$o: AST ${as.mkString(", ")}; re-scan ${rs.mkString(", ")}")
-      else counts("schema elements equal", as.size)
+      val rs = rschema.getOrElse(o, Vector())
+      if (as.map(_._1) != rs.map(described)) diffs("schema elements differ", s"$o: AST ${as.map(_._1).mkString(", ")}; re-scan ${rs.map(described).mkString(", ")}")
+      else {
+        counts("schema elements equal", as.size)
+        for (((d, ap), r) <- as.zip(rs)) ap match {
+          case Some(p) =>
+            val (sp, ok) = norm(p)
+            if (ok && sp == r.span) counts("schema element spans equal", 1)
+            else diffs("schema element span differs", s"$o $d: AST ${src.pos(sp)} '${abbrev(src.text(sp))}', re-scan ${src.pos(r.span)} '${abbrev(src.text(r.span))}'")
+          case _ => diffs("schema element without position", s"$o $d")
+        }
+      }
     }
   }
 }

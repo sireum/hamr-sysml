@@ -222,7 +222,8 @@ object SysmlIndex {
     * `toPosOptT`, `SlangUtil.mergePos`), told apart by their end line and column (0-based columns):
     *  - at the span's last character: a terminal, or a position merged with one (`mergePos` keeps the second part's
     *    end): kept, if a token ends there;
-    *  - a terminal on its first line (`toPosOptT` never moves to the line a multi-line token ends on), one token: kept;
+    *  - at the last token's first line, its start column plus its length less one: `toPosOptT`'s end for a token that
+    *    spans lines (an unrestricted name), alone or as a merged position's second part (`mergePos` copies it): kept;
     *  - at the start of the span's end, where a token starts: a rule context, which runs from its first token's start to
     *    its last token's start (a one-token context has length 0), extended through that token.
     *
@@ -246,8 +247,9 @@ object SysmlIndex {
       }
       return (asGiven, T, "")
     }
-    if (pos.length > 0 && pos.endLine == pos.beginLine && pos.endColumn == pos.beginColumn + pos.length - 1 &&
-      tokens.ends(k) == stop) {
+    val kl = tokens.endsAt(stop)
+    if (pos.length > 0 && kl >= 0 && pos.endLine == source.lineOf(tokens.starts(kl)) &&
+      pos.endColumn == source.columnOf(tokens.starts(kl)) - 1 + (tokens.ends(kl) - tokens.starts(kl)) - 1) {
       return (asGiven, T, "")
     }
     if (stop < source.size && source.lineOf(stop) == pos.endLine && source.columnOf(stop) == pos.endColumn + 1) {

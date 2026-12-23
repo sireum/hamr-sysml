@@ -194,6 +194,13 @@ class SysmlAdapterUnitTest extends TestSuite {
     // an end at neither form: not normalized
     val (_, mok3, why3) = SysmlIndex.normalize(m, mt, pos(3, 3, 3, 5, 15, 5))
     assert(!mok3 && why3.value.contains("neither"), why3)
+    // a merged position ending in an unrestricted name that spans lines (Codex p5c #2): `mergePos` copies the name's
+    // `toPosOptT` end, on its first line; kept
+    val u = SourceText.create(None(), "g: x == 'a\nb';\n")
+    val (u1, uok1, uwhy1) = SysmlIndex.normalize(u, SysmlLexer.lex(u), pos(1, 3, 1, 12, 3, 10))
+    assert(uok1 && u.text(u1) == String("x == 'a\nb'"), uwhy1)
+    // the same through the front end: the predicate's position normalizes and the cross-check agrees
+    build("package P {\n  part def T {\n    language \"GUMBO\" /*{\n      compute\n        guarantee g: x == 'a\nb';\n    }*/\n  }\n}\n")
     // an end inside a token (its last character's column, but the token goes on)
     val (_, mok4, why4) = SysmlIndex.normalize(src, toks, pos(1, 0, 1, 2, 0, 3))
     assert(!mok4 && why4.value.contains("inside a token"), why4)
@@ -272,9 +279,57 @@ class SysmlAdapterUnitTest extends TestSuite {
     def withExprs(es: ISZ[Span]): SysmlIndex =
       ix(gumbo = ix.gumbo((Z(0), (aid, ga(clauses = ga.clauses((Z(gi), gc(exprs = es))))))))
     val cut = diffsOf(withExprs(ISZ(Span(e.offset, e.length - 5))))
-    assert(cut.size == 1 && cut.head.startsWith("Guarantee predicate: re-scan span not an expression"), cut)
+    // (caught by the clause's delimiters before the source check of the span alone)
+    assert(cut.size == 1 && cut.head.startsWith("Guarantee predicate is not the clause's expression"), cut)
     val gone = diffsOf(withExprs(ISZ()))
     assert(gone.size == 1 && gone.head.startsWith("Guarantee predicate count"), gone)
+  }
+
+  "the GUMBO cross-check catches well-delimited wrong predicates, annex names, and schema spans (Codex p5c #1, #7, #8)" in {
+    val text = "package P {\n  part def S {\n    language \"GUMBO\" /*{\n      compute\n" +
+      "        guarantee m: -128 [i8] <= x;\n        guarantee c: ra#(0).g == x;\n" +
+      "        guarantee i: if c ? a else b;\n        guarantee h: true;\n" +
+      "      composition k {\n        components\n          a = sa.a;\n          b = sb.b;\n" +
+      "        schema {\n          a;\n          b\n        }\n" +
+      "        property Q \"q\" {\n          after a \"at a\": true;\n        }\n      }\n    }*/\n  }\n}\n"
+    val ix = build(text)
+    val top = SysmlFrontEnd_Ext.parse(Some(String("fixture.sysml")), String(text))._1.get
+    def diffsOf(t: SysmlIndex): Seq[Predef.String] = {
+      val ds = scala.collection.mutable.ArrayBuffer[Predef.String]()
+      SysmlGumboCrossCheck.check(t, top, (c, d) => ds += s"$c: $d", (_, _) => ())
+      ds.toSeq
+    }
+    val (aid, ga) = ix.gumbo(0)
+    def clause(kind: GumboClauseKind.Type, name: Predef.String): Int =
+      ga.clauses.elements.indexWhere(c => c.kind == kind && c.name == String(name))
+    def withClause(i: Int, f: org.sireum.hamr.codegen.common.parsers.gumbo.GumboClause =>
+      org.sireum.hamr.codegen.common.parsers.gumbo.GumboClause): SysmlIndex =
+      ix(gumbo = ix.gumbo((Z(0), (aid, ga(clauses = ga.clauses((Z(i), f(ga.clauses(i)))))))))
+    def caught(t: SysmlIndex, what: Predef.String): Unit = {
+      val ds = diffsOf(t)
+      assert(ds.exists(_.contains(what)), ds)
+    }
+    val m = clause(GumboClauseKind.Guarantee, "m")
+    val c = clause(GumboClauseKind.Guarantee, "c")
+    val i = clause(GumboClauseKind.Guarantee, "i")
+    val h = clause(GumboClauseKind.Guarantee, "h")
+    assert(Seq(m, c, i, h).forall(_ >= 0))
+    // a predicate without its minus (the AST's folded literal is positioned there too), one from the clause's start,
+    // one through the next clause
+    val me = ga.clauses(m).exprs(0)
+    caught(withClause(m, x => x(exprs = ISZ(Span(me.offset + 1, me.length - 1)))), "is not the clause's expression")
+    caught(withClause(c, x => x(exprs = ISZ(Span(x.span.offset, x.exprs(0).end - x.span.offset)))), "is not the clause's expression")
+    val he = ga.clauses(h).exprs(0)
+    caught(withClause(i, x => x(exprs = ISZ(Span(x.exprs(0).offset, he.end - x.exprs(0).offset)))), "is not the clause's expression")
+    // the annex's own qualified name
+    val a0 = ix.symbols.elements.filter(_.isAnnex).head
+    caught(ix(symbols = ix.symbols((a0.id, a0(qualifiedName = String("P::B::GUMBO"))))), "annex qualified name")
+    // a schema reference's span, and its name's span, moved to the other reference's
+    val ra = clause(GumboClauseKind.SchemaRef, "a")
+    val rb = clause(GumboClauseKind.SchemaRef, "b")
+    assert(ra >= 0 && rb >= 0)
+    caught(withClause(ra, x => x(span = ga.clauses(rb).span)), "schema element span differs")
+    caught(withClause(ra, x => x(nameSpan = ga.clauses(rb).nameSpan)), "schema element spans not its names")
   }
 
   "the minimal lexer follows the grammar's edge cases" in {
