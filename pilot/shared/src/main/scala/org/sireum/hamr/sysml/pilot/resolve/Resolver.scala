@@ -30,8 +30,9 @@
 package org.sireum.hamr.sysml.pilot.resolve
 
 import org.sireum._
-import org.sireum.hamr.sysml.kerml.model.{ClassTable, ElementFile, HashMapBuilder, IdMap, IdSet, Model, Prepared, Ref}
-import org.sireum.hamr.sysml.pilot.metamodel.Metamodel
+import org.sireum.hamr.sysml.kerml.model.{ClassTable, DenseIdMap, DenseIdSet, ElementFile, HashMapBuilder, IdMap, IdSet, Model,
+  Prepared, Ref}
+import org.sireum.hamr.sysml.pilot.metamodel.{Feat, Metamodel}
 
 object Resolver {
 
@@ -72,11 +73,11 @@ object Resolver {
     val n = md.size
     val refs = md.refCount
     return Resolver(md = md, lib = lib, index = index, inLibrary = for (f <- md.files) yield LibraryIndex.appliesTo(f.uri),
-      links = MSZ.create(refs, Unresolved), failedAt = MSZ.create(refs, 0), visited = IdSet.create(n),
+      links = MSZ.create(refs, Unresolved), failedAt = MSZ.create(refs, 0), visited = DenseIdSet.create(n),
       scratch = IdSet.create(n),
       cycled = IdSet.create(refs), exports = MSZ.create(md.files.size, None()),
       effectiveNames = IdMap.create(n), effectiveShortNames = IdMap.create(n), indexLoaded = indexLoaded,
-      implied = IdMap.create(n), qnIndex = None(), qnFrom = 0,
+      implied = DenseIdMap.create(n), qnIndex = None(), qnFrom = 0,
       exportedNames = HashMapBuilder.create(0), nonPrivateCache = IdMap.create(n), inheritedCache = IdMap.create(n),
       redefinedByTypeCache = IdMap.create(n), featureMembershipCache = IdMap.create(n), cycles = 0,
       transformed = IdSet.create(n), linkDepth = 0, resolving = IdSet.create(refs), typesCache = IdMap.create(n),
@@ -104,7 +105,8 @@ object Resolver {
   * (evalErrors: a property read by name that is not ported, each once), the evaluator's feature values bound to an
   * expression already in the model (boundValues: the pilot moves the expression into the feature value), its true and
   * false literals (booleanLiterals: one each), and the elements transformed. What is kept by element or reference
-  * number is in an IdMap or IdSet (arrays indexed by the number), so that it is updated in place; scratch is a set
+  * number is in an IdMap or IdSet (arrays indexed by the number), so that it is updated in place (visited and implied,
+  * read most, in a DenseIdSet and a DenseIdMap: one array, no chunks); scratch is a set
   * that a computation may use while it calls nothing else, and must leave empty (Inheritance.addAllUnique and
   * removeRedefinedFeatures). */
 @record class Resolver(val md: Model,
@@ -113,14 +115,14 @@ object Resolver {
                        val inLibrary: ISZ[B],
                        val links: MSZ[Z],
                        val failedAt: MSZ[Z],
-                       val visited: IdSet,
+                       val visited: DenseIdSet,
                        val scratch: IdSet,
                        val cycled: IdSet,
                        val exports: MSZ[Option[HashMap[String, ISZ[Z]]]],
                        val effectiveNames: IdMap[String],
                        val effectiveShortNames: IdMap[String],
                        var indexLoaded: B,
-                       val implied: IdMap[ImpliedState],
+                       val implied: DenseIdMap[ImpliedState],
                        var qnIndex: Option[HashMap[ISZ[String], Z]],
                        var qnFrom: Z,
                        val exportedNames: HashMapBuilder[String, Z],
@@ -436,10 +438,14 @@ object Resolver {
 
 object PreparedLibrary {
 
-  /** The library's files (in the order every set loads them first), prepared: their tables, and the names they
-    * export, read from the files as loaded. */
+  /** The features whose first values the tables keep in columns (Prepared.columns): those read most. */
+  val columnFeatures: ISZ[Z] = ISZ(Feat.Element_declaredName, Feat.Element_declaredShortName,
+    Feat.Membership_visibility, Feat.Import_visibility, Feat.Feature_direction, Feat.Feature_isEnd)
+
+  /** The library's files (in the order every set loads them first), prepared: their tables (with columns for
+    * columnFeatures), and the names they export, read from the files as loaded. */
   def create(files: ISZ[ElementFile], isSysML: ISZ[B]): PreparedLibrary = {
-    val tables = Prepared.create(files, isSysML)
+    val tables = Prepared.create(files = files, isSysML = isSysML, firstFile = 0, columnFeatures = columnFeatures)
     val r = Resolver.create(Model.createAfter(tables, ISZ(), ISZ()), None(), F)
     r.exportedElement(ISZ())
     val exports: ISZ[HashMap[String, ISZ[Z]]] = for (k <- files.indices) yield r.exportsOf(k)

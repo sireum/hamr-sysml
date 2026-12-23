@@ -112,6 +112,88 @@ object IdSet {
   }
 }
 
+object DenseIdMap {
+
+  /** An empty map, with room for numbers below capacity (more is added as needed). */
+  def create[@imm V](capacity: Z): DenseIdMap[V] = {
+    return DenseIdMap[V](MSZ.create[Option[V]](if (capacity < 1) 1 else capacity, None()))
+  }
+}
+
+/** IdMap for the maps read most: one array indexed by the number itself, with room for all the numbers expected
+  * from the start (IdMap's chunk and offset are a division and a remainder per access, each a new Z); past them, it
+  * grows to twice the number put (data ++ ..., which Slang adopts without copying it again). A negative number is
+  * never in it; putting one halts. */
+@record class DenseIdMap[@imm V](var data: MSZ[Option[V]]) {
+
+  /** n's value, if any (none for a negative n). */
+  @pure def get(n: Z): Option[V] = {
+    if (n < 0 || n >= data.size) {
+      return None()
+    }
+    return data(n)
+  }
+
+  /** Whether n has a value. */
+  @pure def contains(n: Z): B = {
+    return get(n).nonEmpty
+  }
+
+  /** Sets n's value; n must not be negative. */
+  def put(n: Z, v: V): Unit = {
+    if (n < 0) {
+      halt(st"DenseIdMap.put: negative number $n".render)
+    }
+    if (n >= data.size) {
+      data = data ++ MSZ.create[Option[V]](n * 2 + 1 - data.size, None())
+    }
+    data(n) = Some(v)
+  }
+
+  /** Removes n's value, if any (nothing for a negative n). */
+  def remove(n: Z): Unit = {
+    if (n >= 0 && n < data.size) {
+      data(n) = None()
+    }
+  }
+}
+
+object DenseIdSet {
+
+  /** An empty set, with room for numbers below capacity (more is added as needed). */
+  def create(capacity: Z): DenseIdSet = {
+    return DenseIdSet(MSZ.create[Truth](if (capacity < 1) 1 else capacity, Truth.no))
+  }
+}
+
+/** IdSet for the sets read most, as DenseIdMap: one array indexed by the number, of shared Truths (a sequence of B
+  * boxes each B it returns). A negative number is never in it; adding one halts. */
+@record class DenseIdSet(var data: MSZ[Truth]) {
+
+  /** Whether n is in the set (never a negative n). */
+  @pure def contains(n: Z): B = {
+    return n >= 0 && n < data.size && data(n).value
+  }
+
+  /** Adds n; n must not be negative. */
+  def add(n: Z): Unit = {
+    if (n < 0) {
+      halt(st"DenseIdSet.add: negative number $n".render)
+    }
+    if (n >= data.size) {
+      data = data ++ MSZ.create[Truth](n * 2 + 1 - data.size, Truth.no)
+    }
+    data(n) = Truth.yes
+  }
+
+  /** Removes n, if it is in the set (nothing for a negative n). */
+  def remove(n: Z): Unit = {
+    if (n >= 0 && n < data.size) {
+      data(n) = Truth.no
+    }
+  }
+}
+
 object HashMapBuilder {
 
   /** An empty builder with room for about capacity entries. */

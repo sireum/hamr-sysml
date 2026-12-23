@@ -1152,6 +1152,50 @@ build); aggregate counts are reported besides.
    each). Next: fewer calls to them (per-feature value index, Codex's item 3), the library resolved once
    (below), and parallel sets.
 
+   **Speed, third round (2026-12-22).** Each change measured twice and profiled:
+   - Sireum's runtime (commit `d4fbfe58`): `IS.atZ` and `MS.atZ` checked bounds with `assert(0 <= i && i <
+     length, ...)`, whose `&&` and message are closures, and indexing was 41% of the resolver's samples. For an
+     index and a length held as `Long`s, the bounds are now checked on longs and `IdentityBoxer`'s `Object[]` is
+     read directly; anything else takes the original code. Four Codex reviews narrowed it to this (making
+     primitive elements without boxing changed behavior for boxer subclasses on the JVM) and compared it with
+     the original in 2,520 cases. 11 to 22% faster, depending on the set.
+   - The timer, reconciled: ResolveCompareTest's resolve time is setup (the files kept, the prepared library,
+     `Resolver.createWith`, and in the first set the library index's JSON, 0.45 s) plus the `resolveFile` calls,
+     each now reported as wall and thread CPU time. The pilot's time (PilotResolve) covers only its
+     `resolveProxies` loop, after the library and its index are loaded: the comparable number is ours for
+     `resolveFile`. Off-CPU time during it is about 0.14 s (GC 0.12 s); safepoints total 0.2 s in the run.
+   - Reading a primitive from a sequence boxes it (`S32`, `B`; `Z`s through `Z`'s boxer), while a sequence of
+     `@datatype`s is read directly. The hot tables now hold shared objects: each element's file and class as a
+     `Num` (one per file and class, in `Prepared`), `ClassTable`'s subclass relation and stored features as rows
+     by class (`isARows` of `Truth`, `storedRows` of `Num`): `isSubclass(c, d)` is `isARows(c)(d).value`,
+     without boxing or `c * n + d`.
+   - `DenseIdMap` and `DenseIdSet` (one array indexed by the number, no chunks: `IdMap`'s chunk and offset
+     are a division and a remainder per access, each a new `Z`) for the maps read most: `Model.childCache`,
+     `Resolver.implied` and `Resolver.visited`.
+   - Columns (`Prepared.columns`): each element's first value for the features read most (declaredName,
+     declaredShortName, both visibilities, direction, isEnd), filled in one pass over the values; `Model.value`
+     reads them instead of scanning the element's values. The largest gain of the round.
+   - Rejected: a runtime cache of small `Z` values (sharing them changes `eq` and monitor identity) and
+     resolving a set's files in parallel (the transformations' order matters).
+
+   Time in `resolveFile` (setup in parentheses: the library's includes the index JSON, 0.45 s):
+
+   | Set | pilot | second round | now |
+   |---|---|---|---|
+   | library | 4.4 s | 6.4 s | 4.35 s (0.60 s) |
+   | KerML examples | 1.0 s | 0.9 s | 0.63 s (0.04 s) |
+   | SysML examples | 8.0 s | 7.9 s | 6.1 s (0.13 s) |
+   | HAMR code generator models | 6.1 s | 4.0 s | 3.1 s (0.11 s) |
+   | HAMR front end models | 9.2 s | 9.1 s | 7.1 s (0.23 s) |
+
+   The port now beats the pilot on every set, the library included (cold JVM in both). Making each basic read
+   cheaper is giving less and less: the profile is led by whole algorithms, `Connectors.computeValueConnector`
+   (half the library's time, inclusive), `Transform.specializes` (30%) and
+   `removeUnnecessaryImplicitGeneralTypes` (28%), which recompute general types (`supertypesOf`, implied
+   general types) at every step of a search. The pilot does too, with cheap EMF reads; fewer such calls, with
+   the pilot's results, are the next lever. Codex's review of the remaining options: `codex-r20-review.md`
+   in the archive.
+
 **The library, resolved once.** Reusing a resolved library across models (D4, D11) needs a contract: an
 immutable baseline (the library's files, links and caches as resolved on its own) and resolver-local state for
 everything a model's resolution adds or changes in library elements' caches. It is accepted only after runs

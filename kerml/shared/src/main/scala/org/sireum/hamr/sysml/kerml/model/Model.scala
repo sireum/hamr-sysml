@@ -7,8 +7,9 @@ import org.sireum.S32._
 object Prepared {
 
   /** The tables of files, in order, numbered from element 0 and reference 0 (file k's element i is element
-    * fileStart(k) + i; its reference j, reference refStart(k) + j). */
-  @pure def create(files: ISZ[ElementFile], isSysML: ISZ[B]): Prepared = {
+    * fileStart(k) + i; its reference j, reference refStart(k) + j); file k is file firstFile + k of the models they
+    * are used in. Each element's first value for each of columnFeatures is put in a column (columns). */
+  @pure def create(files: ISZ[ElementFile], isSysML: ISZ[B], firstFile: Z, columnFeatures: ISZ[Z]): Prepared = {
     val starts = MSZ.create[Z](files.size + 1, 0)
     val refStarts = MSZ.create[Z](files.size + 1, 0)
     for (k <- files.indices) {
@@ -17,19 +18,30 @@ object Prepared {
     }
     val total = starts(files.size)
     val refTotal = refStarts(files.size)
-    val fileOfElement = MSZ.create(total, s32"0")
-    val clsOfElement = MSZ.create(total, s32"0")
+    // one Num per file and per class, shared by the elements' entries (reading them allocates nothing)
+    var maxCls: Z = -1
+    for (f <- files; c <- f.cls) {
+      val cz = conversions.S32.toZ(c)
+      if (cz > maxCls) {
+        maxCls = cz
+      }
+    }
+    val classNumbers: ISZ[Num] = for (c <- 0 to maxCls) yield Num(c)
+    val fileNumbers: ISZ[Num] = for (k <- files.indices) yield Num(firstFile + k)
+    val zero = Num(0)
+    val fileOfElement = MSZ.create[Num](total, zero)
+    val clsOfElement = MSZ.create[Num](total, zero)
     val owner = MSZ.create(refTotal, s32"0")
     val feature = MSZ.create(refTotal, s32"0")
     for (k <- files.indices) {
-      val kk = conversions.Z.toS32(k)
+      val kk = fileNumbers(k)
       val f = files(k)
       val start = starts(k)
       val refStart = refStarts(k)
       var i: Z = 0
       while (i < f.size) {
         fileOfElement(start + i) = kk
-        clsOfElement(start + i) = f.cls(i)
+        clsOfElement(start + i) = classNumbers(conversions.S32.toZ(f.cls(i)))
         val g = conversions.Z.toS32(start + i)
         var j = conversions.S32.toZ(f.refStart(i))
         val end = conversions.S32.toZ(f.refStart(i + 1))
@@ -41,18 +53,59 @@ object Prepared {
         i = i + 1
       }
     }
+    // the columns, and by feature number its column (-1: none)
+    var maxColumnFeature: Z = -1
+    for (cf <- columnFeatures if cf > maxColumnFeature) {
+      maxColumnFeature = cf
+    }
+    val noColumn = Num(-1)
+    val featureColumn = MSZ.create[Num](maxColumnFeature + 1, noColumn)
+    for (c <- columnFeatures.indices) {
+      featureColumn(columnFeatures(c)) = Num(c)
+    }
+    // one pass over the values, each element's first value for a column's feature (as ElementFile.value)
+    val cols = MSZ.create[MSZ[Option[Value]]](columnFeatures.size, MSZ())
+    for (c <- columnFeatures.indices) {
+      cols(c) = MSZ.create[Option[Value]](total, None())
+    }
+    var g: Z = 0
+    for (f <- files) {
+      var i: Z = 0
+      while (i < f.size) {
+        var k = conversions.S32.toZ(f.valueStart(i))
+        val end = conversions.S32.toZ(f.valueStart(i + 1))
+        while (k < end) {
+          val fv = conversions.S32.toZ(f.valueFeature(k))
+          if (fv <= maxColumnFeature) {
+            val c = featureColumn(fv).value
+            if (c >= 0 && cols(c)(g).isEmpty) {
+              cols(c)(g) = Some(f.values(k))
+            }
+          }
+          k = k + 1
+        }
+        g = g + 1
+        i = i + 1
+      }
+    }
+    val columns: ISZ[ISZ[Option[Value]]] = for (c <- columnFeatures.indices) yield cols(c).toIS
     return Prepared(files = files, isSysML = isSysML, fileStart = starts.toIS, refStart = refStarts.toIS,
       elements = total, refs = refTotal, elementFile = fileOfElement.toIS, elementCls = clsOfElement.toIS,
-      refOwner = owner.toIS, refFeature = feature.toIS)
+      refOwner = owner.toIS, refFeature = feature.toIS, columnFeatures = columnFeatures,
+      featureColumn = featureColumn.toIS, columns = columns)
   }
 
   /** The tables of no files. */
   @strictpure def empty: Prepared = Prepared(files = ISZ(), isSysML = ISZ(), fileStart = ISZ(0), refStart = ISZ(0),
-    elements = 0, refs = 0, elementFile = ISZ(), elementCls = ISZ(), refOwner = ISZ(), refFeature = ISZ())
+    elements = 0, refs = 0, elementFile = ISZ(), elementCls = ISZ(), refOwner = ISZ(), refFeature = ISZ(),
+    columnFeatures = ISZ(), featureColumn = ISZ(), columns = ISZ())
 }
 
 /** The tables, by element and by reference number, of a sequence of loaded files (elements and refs of them):
-  * each element's file and class,
+  * each element's file (its number in the models they are used in, from firstFile on: Prepared.create) and class
+  * (one Num per file and per class, so that reading them allocates nothing), its first value for each of
+  * columnFeatures (columns(c)(i) for element i and feature columnFeatures(c), whose column featureColumn gives: -1
+  * if none; the features read most, which are then read without scanning the element's values),
   * each reference's owner (an element number) and feature, numbered from 0 as files' elements are (fileStart) and
   * references (refStart). They depend on the files alone, which never change: prepared once, they are shared by
   * every model whose files begin with these (Model.createAfter; the library's, the same in every set), which then
@@ -63,10 +116,13 @@ object Prepared {
                          val refStart: ISZ[Z],
                          val elements: Z,
                          val refs: Z,
-                         val elementFile: ISZ[S32],
-                         val elementCls: ISZ[S32],
+                         val elementFile: ISZ[Num],
+                         val elementCls: ISZ[Num],
                          val refOwner: ISZ[S32],
-                         val refFeature: ISZ[S32])
+                         val refFeature: ISZ[S32],
+                         val columnFeatures: ISZ[Z],
+                         val featureColumn: ISZ[Num],
+                         val columns: ISZ[ISZ[Option[Value]]])
 
 object Model {
 
@@ -81,9 +137,10 @@ object Model {
 
   /** The model of the files lib was prepared from (first) and then of files, in the order given, each SysML or not
     * (KerML), as it was loaded: file k's element i is element fileStart(k) + i. Tables are computed for files alone
-    * (lib's are shared). */
+    * (lib's are shared), with lib's column features. */
   @pure def createAfter(lib: Prepared, files: ISZ[ElementFile], isSysML: ISZ[B]): Model = {
-    val own = Prepared.create(files, isSysML)
+    val own = Prepared.create(files = files, isSysML = isSysML, firstFile = lib.files.size,
+      columnFeatures = lib.columnFeatures)
     val starts: ISZ[Z] = lib.fileStart ++ (for (k <- 1 until own.fileStart.size) yield lib.elements + own.fileStart(k))
     val refStarts: ISZ[Z] = lib.refStart ++ (for (k <- 1 until own.refStart.size) yield lib.refs + own.refStart(k))
     val total = lib.elements + own.elements
@@ -106,7 +163,7 @@ object Model {
       childEdits = IdMap.create(total),
       valueEdits = IdMap.create(total),
       refEdits = IdMap.create(total),
-      childCache = IdMap.create(total),
+      childCache = DenseIdMap.create(total),
       changes = MSZ.create(allFiles.size, 0))
   }
 }
@@ -119,7 +176,8 @@ object Model {
   * from loaded on, in the order created, and belong to a file (contained in it) or to none (held outside the
   * model, as the pilot's adapters hold implied elements). Changes to elements (a child inserted, a value set or
   * cleared, the references of a feature set) are kept here, by element (IdMap), beside the files, which never change; every accessor reads through
-  * them. edited(g) says whether g has any change, so that an unchanged element costs no lookup. childCache keeps
+  * them. edited(g) says whether g has any change, so that an unchanged element costs no lookup. childCache (a
+  * DenseIdMap, read most) keeps
   * the children read by feature (childrenOf) and lists computed from them (childDerived), until a child is
   * inserted. libValueEdited lists the elements of lib's files whose values were set or cleared (so that what was
   * computed from lib's files alone can be checked).
@@ -140,7 +198,7 @@ object Model {
                     val loaded: Z,
                     val lib: Prepared,
                     val own: Prepared,
-                    val newCls: Buffer[S32],
+                    val newCls: Buffer[Z],
                     val newContainer: Buffer[Z],
                     val newContainment: Buffer[Z],
                     val newFile: Buffer[Z],
@@ -149,7 +207,7 @@ object Model {
                     val childEdits: IdMap[ISZ[Z]],
                     val valueEdits: IdMap[ISZ[(Z, Option[Value])]],
                     val refEdits: IdMap[ISZ[(Z, ISZ[Ref])]],
-                    val childCache: IdMap[ISZ[(Z, ISZ[Z])]],
+                    val childCache: DenseIdMap[ISZ[(Z, ISZ[Z])]],
                     val changes: MSZ[Z]) {
 
   @pure def size: Z = {
@@ -163,8 +221,7 @@ object Model {
       return newFile.data(g - loaded)
     }
     val n = lib.elements
-    return if (g < n) conversions.S32.toZ(lib.elementFile(g))
-    else lib.files.size + conversions.S32.toZ(own.elementFile(g - n))
+    return if (g < n) lib.elementFile(g).value else own.elementFile(g - n).value
   }
 
   /** The element number of file k's element i. */
@@ -172,10 +229,10 @@ object Model {
 
   @pure def classOf(g: Z): Z = {
     if (g >= loaded) {
-      return conversions.S32.toZ(newCls.data(g - loaded))
+      return newCls.data(g - loaded)
     }
     val n = lib.elements
-    return if (g < n) conversions.S32.toZ(lib.elementCls(g)) else conversions.S32.toZ(own.elementCls(g - n))
+    return if (g < n) lib.elementCls(g).value else own.elementCls(g - n).value
   }
 
   /** The number of references written in the files. */
@@ -293,7 +350,14 @@ object Model {
     return for (c <- children(g) if containmentOf(c) == feature) yield c
   }
 
-  /** g's value for a single-valued feature: the one set (none if cleared), else the file's. */
+  /** The column of a feature's first values in lib's and own's tables (Prepared.columns), or -1. */
+  @pure def columnOf(feature: Z): Z = {
+    val fc = lib.featureColumn
+    return if (feature >= 0 && feature < fc.size) fc(feature).value else -1
+  }
+
+  /** g's value for a single-valued feature: the one set (none if cleared), else the file's (its first; from the
+    * feature's column if it has one). */
   @pure def value(g: Z, feature: Z): Option[Value] = {
     if (edited.data(g)) {
       valueEdits.get(g) match {
@@ -310,6 +374,11 @@ object Model {
     }
     if (g >= loaded) {
       return None()
+    }
+    val c = columnOf(feature)
+    if (c >= 0) {
+      val n = lib.elements
+      return if (g < n) lib.columns(c)(g) else own.columns(c)(g - n)
     }
     val k = fileOf(g)
     return files(k).value(g - fileStart(k), feature)
@@ -465,7 +534,7 @@ object Model {
   /** A new element of a class, belonging to file k (-1: held outside the model), with no container yet. */
   def newElement(c: Z, k: Z): Z = {
     val g = size
-    newCls.append(conversions.Z.toS32(c))
+    newCls.append(c)
     newContainer.append(-1)
     newContainment.append(-1)
     newFile.append(k)

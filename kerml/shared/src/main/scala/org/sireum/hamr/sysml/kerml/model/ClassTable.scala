@@ -32,6 +32,19 @@ import org.sireum.S32._
   * redefined is setting or getting redefining. redefining is -1 if it is not stored (it is derived). */
 @datatype class Redefinition(val cls: Z, val redefined: Z, val redefining: Z)
 
+/** A truth value as an object: a sequence of them is read without boxing (a sequence of B boxes each B it
+  * returns). */
+@datatype class Truth(val value: B)
+
+object Truth {
+  val yes: Truth = Truth(T)
+  val no: Truth = Truth(F)
+}
+
+/** A number as an object: a sequence of them is read directly (a sequence of Z is read through Z's boxer, a
+  * sequence of S32 boxes each S32 it returns). */
+@datatype class Num(val value: Z)
+
 object ClassTable {
 
   /** The table for classes numbered so that a class comes after its superclasses, and features numbered
@@ -95,9 +108,16 @@ object ClassTable {
     for (c <- 0 until nc; f <- classFeatures(c) if stored(c * nf + f) >= s32"0") {
       featureIndex = featureIndex + (c, features(f).name) ~> conversions.S32.toZ(stored(c * nf + f))
     }
+    // by class, rows of shared objects (two Truths; one Num per feature number and for -1), so that reading them
+    // allocates nothing
+    val isARows: ISZ[ISZ[Truth]] = for (c <- 0 until nc) yield
+      for (d <- 0 until nc) yield if (isA(c * nc + d)) Truth.yes else Truth.no
+    val featureNumbers: ISZ[Num] = for (f <- -1 until nf) yield Num(f)
+    val storedRows: ISZ[ISZ[Num]] = for (c <- 0 until nc) yield
+      for (f <- 0 until nf) yield featureNumbers(conversions.S32.toZ(stored(c * nf + f)) + 1)
     return ClassTable(classes = classes, features = features, enums = enums, redefinitions = redefinitions,
-      ancestors = anc.toIS, isA = isA.toIS, classFeatures = classFeatures, classIndex = classIndex,
-      featureIndex = featureIndex, stored = stored.toIS)
+      ancestors = anc.toIS, isARows = isARows, classFeatures = classFeatures, classIndex = classIndex,
+      featureIndex = featureIndex, storedRows = storedRows)
   }
 }
 
@@ -105,20 +125,22 @@ object ClassTable {
   * derived from them: each class's ancestors (itself first), whether one class is a subclass of another, each
   * class's features (redefined ones included), indices of the classes by name and of each class's features by
   * name (a redefined feature's name gives the feature that redefines it), and where each feature of each class
-  * is stored (stored(c * features.size + f), -1 if f is not a feature of c or is redefined by a derived one). */
+  * is stored (storedRows(c)(f), -1 if f is not a feature of c or is redefined by a derived one). isARows(c)(d) says
+  * whether c is d or a subclass of d. The rows hold shared objects (Truth, Num), so that reading them allocates
+  * nothing. */
 @datatype class ClassTable(val classes: ISZ[ClassInfo],
                            val features: ISZ[FeatureInfo],
                            val enums: ISZ[EnumInfo],
                            val redefinitions: ISZ[Redefinition],
                            val ancestors: ISZ[ISZ[Z]],
-                           val isA: ISZ[B],
+                           val isARows: ISZ[ISZ[Truth]],
                            val classFeatures: ISZ[ISZ[Z]],
                            val classIndex: HashMap[String, Z],
                            val featureIndex: HashMap[(Z, String), Z],
-                           val stored: ISZ[S32]) {
+                           val storedRows: ISZ[ISZ[Num]]) {
 
   /** Whether class c is d or a subclass of d. */
-  @strictpure def isSubclass(c: Z, d: Z): B = isA(c * classes.size + d)
+  @strictpure def isSubclass(c: Z, d: Z): B = isARows(c)(d).value
 
   @pure def classId(name: String): Option[Z] = {
     return classIndex.get(name)
@@ -127,7 +149,7 @@ object ClassTable {
   /** The feature of class c (its own or inherited) that stores the values of class c's feature f: f, or the
     * stored feature that redefines it in c; -1 if f is not a feature of c or a derived feature redefines it
     * in c (nothing is stored). */
-  @strictpure def storedFeature(c: Z, f: Z): Z = conversions.S32.toZ(stored(c * features.size + f))
+  @strictpure def storedFeature(c: Z, f: Z): Z = storedRows(c)(f).value
 
   /** The feature of class c (its own or inherited) with a name, or the stored feature that redefines it in c;
     * None if there is none, or a derived feature redefines it in c. */

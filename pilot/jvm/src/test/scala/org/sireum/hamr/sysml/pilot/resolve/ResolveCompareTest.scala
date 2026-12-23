@@ -193,6 +193,14 @@ trait ResolveComparison { this: TestSuite =>
     var loadNs = 0L
     var resolveNs = 0L
     var maxHeap = 0L
+    // the resolve time split: setup (the files kept, the prepared library, Resolver.createWith) and the resolveFile
+    // calls, each as wall time and as this thread's CPU time; during the resolveFile calls, the JVM's GC collection
+    // time and JIT compilation time (all threads; their sums over the JVM's collectors and compilers)
+    val threads = java.lang.management.ManagementFactory.getThreadMXBean
+    val gcBeans = java.lang.management.ManagementFactory.getGarbageCollectorMXBeans
+    val jit = java.lang.management.ManagementFactory.getCompilationMXBean
+    def gcMs: Long = { var t = 0L; gcBeans.forEach(b => t += scala.math.max(b.getCollectionTime, 0L)); t }
+    var setupNs, setupCpuNs, filesNs, filesCpuNs, filesGcMs, filesJitMs = 0L
     val bench = System.getenv("KERML_RESOLVE_BENCH") != null
     // KERML_RESOLVE_WARMUP=<n>: every set is loaded and resolved n times first, untimed and unchecked (to time a
     // warmed-up JVM)
@@ -221,6 +229,7 @@ trait ResolveComparison { this: TestSuite =>
       }
       val loaded = Loader.loadAll(cache, ISZ(inputs: _*), Z(Runtime.getRuntime.availableProcessors))
       val tr = System.nanoTime()
+      val trCpu = threads.getCurrentThreadCpuTime
       loadNs += tr - tl
       val ok = set.order.indices.filter(i => loaded(i).fileOpt.nonEmpty)
       missingFiles += set.order.size - ok.size
@@ -228,8 +237,19 @@ trait ResolveComparison { this: TestSuite =>
         isSysML = ok.map(i => inputs(i).isSysML), index = index, indexLoaded = indexLoaded)
       val labels = ok.map(set.order(_))
       val fileOf = labels.zipWithIndex.toMap
+      val tf = System.nanoTime()
+      val tfCpu = threads.getCurrentThreadCpuTime
+      val tfGc = gcMs
+      val tfJit = jit.getTotalCompilationTime
       for ((f, _) <- set.files if fileOf.contains(f)) r.resolveFile(fileOf(f))
-      resolveNs += System.nanoTime() - tr
+      val te = System.nanoTime()
+      filesNs += te - tf
+      filesCpuNs += threads.getCurrentThreadCpuTime - tfCpu
+      filesGcMs += gcMs - tfGc
+      filesJitMs += jit.getTotalCompilationTime - tfJit
+      setupNs += tf - tr
+      setupCpuNs += tfCpu - trCpu
+      resolveNs += te - tr
       if (!r.libNamesValid) libNamesEdited += 1
       if (bench) {
         System.gc()
@@ -494,6 +514,7 @@ trait ResolveComparison { this: TestSuite =>
       }
     }
     println(f"${listing.name}: ${sets.size} sets, $total references, $matched match (${100.0 * matched / scala.math.max(total, 1)}%.1f%%); $missingFiles files HAMR does not load; $cycles cyclic resolutions; ${(System.nanoTime() - t0) / 1e9}%.1f s (load ${loadNs / 1e9}%.1f s, resolve ${resolveNs / 1e9}%.1f s); library prepared $preparations times so far, its names edited in $libNamesEdited sets")
+    println(f"   resolve: setup ${setupNs / 1e9}%.2f s (CPU ${setupCpuNs / 1e9}%.2f s); resolveFile ${filesNs / 1e9}%.2f s (CPU ${filesCpuNs / 1e9}%.2f s), meanwhile GC ${filesGcMs / 1e3}%.2f s, JIT compiling ${filesJitMs / 1e3}%.2f s")
     if (bench) println(f"   most heap in use after a set is resolved: ${maxHeap / 1048576.0}%.0f MiB")
     for ((k, (m, n)) <- kinds.toSeq.sortBy { case (_, (m, n)) => -(n - m) }.take(25) if n > m) {
       val split = whys.filter(_._1._1 == k).map { case ((_, w), c) => s"$c $w" }.toSeq.sorted.mkString(", ")
