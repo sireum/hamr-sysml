@@ -134,19 +134,31 @@ trait ResolveComparison { this: TestSuite =>
       lib = Some(l), index = index, indexLoaded = indexLoaded)
   }
 
-  def pathOf(root: Os.Path, label: Predef.String): Os.Path =
+  /** The file a listing's label names: in the standard library ("stdlib:"), in the AADL library aadl ("aadl:"),
+    * else in root. */
+  def pathOf(root: Os.Path, aadl: Os.Path, label: Predef.String): Os.Path =
     if (label.startsWith("stdlib:")) pilotDir / "sysml.library" / label.substring(7)
-    else if (label.startsWith("aadl:")) aadlDir / label.substring(5)
+    else if (label.startsWith("aadl:")) aadl / label.substring(5)
     else root / label
+
+  /** The resources folder of this module's tests (where ExternalModels downloads into). */
+  lazy val resourceDir: Os.Path = hamrDir / "sysml" / "pilot" / "jvm" / "src" / "test" / "resources"
+
+  /** loonwerks/SysML-CASE's models (ExternalModels.sysmlCase). */
+  lazy val sysmlCaseModels: Os.Path = ExternalModels.sysmlCase(resourceDir)
+
+  /** The AADL working group's library, which SysML-CASE's listings were made with (ExternalModels.aadlRelease). */
+  lazy val aadlReleaseDir: Os.Path = ExternalModels.aadlRelease(resourceDir)
 
   /** Compares, and fails if fewer than floor references, fewer than genFloor loaded elements' implied general types,
     * fewer than createdGenFloor created elements' implied general types, fewer than featuringFloor elements'
     * implicit featuring types, fewer than bindingFloor elements' implicit binding connectors, or fewer than
     * createdRefFloor created elements' references match (the counts reached so far, so that a change that makes
     * fewer match fails; raise them as more do). A created general type is compared by what it
-    * is (a feature chain by its chaining features), and created elements by the ids PilotResolve gives them. */
+    * is (a feature chain by its chaining features), and created elements by the ids PilotResolve gives them. The
+    * set's files are in root, the AADL library's ("aadl:") in aadl: the one PilotResolve was given for the listing. */
   def compare(listing: Os.Path, root: Os.Path, floor: Int, genFloor: Int, createdGenFloor: Int, featuringFloor: Int,
-              bindingFloor: Int, createdRefFloor: Int): Unit = {
+              bindingFloor: Int, createdRefFloor: Int, aadl: Os.Path = aadlDir): Unit = {
     assert(listing.exists, s"$listing does not exist")
     val sets = readSets(listing)
     var total = 0
@@ -208,7 +220,7 @@ trait ResolveComparison { this: TestSuite =>
     var warmIndexLoaded: B = F
     for (_ <- 0 until warmup; set <- sets) {
       val inputs = set.order.map { l =>
-        val p = pathOf(root, l)
+        val p = pathOf(root = root, aadl = aadl, label = l)
         Loader.Input(p.toUri, p.read, p.ext == String("sysml"))
       }
       val loaded = Loader.loadAll(cache, ISZ(inputs: _*), Z(Runtime.getRuntime.availableProcessors))
@@ -224,7 +236,7 @@ trait ResolveComparison { this: TestSuite =>
       val tl = System.nanoTime()
       // the set's files, in the pilot's order
       val inputs = set.order.map { l =>
-        val p = pathOf(root, l)
+        val p = pathOf(root = root, aadl = aadl, label = l)
         Loader.Input(p.toUri, p.read, p.ext == String("sysml")) // the URI decides whether the library index applies
       }
       val loaded = Loader.loadAll(cache, ISZ(inputs: _*), Z(Runtime.getRuntime.availableProcessors))
@@ -609,5 +621,12 @@ class ResolveCompareTest extends TestSuite with ResolveComparison {
         root = hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", floor = 24366,
         genFloor = 31002, createdGenFloor = 27627, featuringFloor = 47624, bindingFloor = 7131,
         createdRefFloor = 39828)
+  }
+
+  "loonwerks' SysML-CASE models' references resolve as in the pilot" in {
+    // native GUMBO and CASE's libraries, with the AADL working group's library (both downloaded: ExternalModels)
+    for (d <- dumps if (d / "sysmlcase-resolved.txt").exists)
+      compare(listing = d / "sysmlcase-resolved.txt", root = sysmlCaseModels, floor = 2854, genFloor = 4866,
+        createdGenFloor = 6572, featuringFloor = 9250, bindingFloor = 1796, createdRefFloor = 7410, aadl = aadlReleaseDir)
   }
 }

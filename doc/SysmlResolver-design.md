@@ -615,7 +615,12 @@ memory is spent where it buys speed:
    The pilot's own ids are random and cannot be used. In the 34,266 references listed so far, none has
    an implied element as its target. The runner does not list the specializations that the pilot adds,
    so a wrong one shows up only if it changes what a name resolves to; phase 2 may need a second
-   listing for them. Run this on demand, not as part of the build.
+   listing for them. Run this on demand, not as part of the build. Besides these sets,
+   `ResolveCompareTest` and `ResolveOrderTest` compare the hand-written and evaluation models (constructs
+   the other sets lack) and loonwerks' `SysML-CASE` (native GUMBO, D8; 2,854 references, all matching).
+   `SysML-CASE` has no license file, so the tests download it at a fixed commit (`ExternalModels`),
+   together with the AADL working group's library that it needs (CC BY-ND 4.0). HAMR's AADL library
+   lacks `Base_Types::Data_Boolean`.
 3. **Unchanged AIR.** For every model with expected AIR, the new front end must produce identical
    AIR, including positions and order, as the existing tests already check. A second comparison without
    positions helps find the cause of a difference. Differences are reviewed one at a time; expected

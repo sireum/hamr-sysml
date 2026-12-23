@@ -12,13 +12,15 @@ import org.sireum.test._
   * are those counts in each order. A listing that is not there is skipped. */
 class ResolveOrderTest extends TestSuite with ResolveComparison {
 
-  /** compare for listing <name>-resolved-<order>.txt, if it is in the dumps folder. */
-  def compareInOrder(name: Predef.String, order: Predef.String, root: Os.Path, floors: (Int, Int, Int, Int, Int, Int)): Unit = {
+  /** compare for listing <name>-resolved-<order>.txt, if it is in the dumps folder (root and aadl are only evaluated
+    * then: they may download). */
+  def compareInOrder(name: Predef.String, order: Predef.String, root: => Os.Path, floors: (Int, Int, Int, Int, Int, Int),
+                     aadl: => Os.Path = aadlDir): Unit = {
     for (d <- dumps) {
       val listing = d / s"$name-resolved-$order.txt"
       if (listing.exists) {
         compare(listing = listing, root = root, floor = floors._1, genFloor = floors._2, createdGenFloor = floors._3,
-          featuringFloor = floors._4, bindingFloor = floors._5, createdRefFloor = floors._6)
+          featuringFloor = floors._4, bindingFloor = floors._5, createdRefFloor = floors._6, aadl = aadl)
       } else {
         println(s"skipped: $listing does not exist")
       }
@@ -68,6 +70,10 @@ class ResolveOrderTest extends TestSuite with ResolveComparison {
 
     s"HAMR's front end models resolve as in the pilot ($order)" in {
       compareInOrder(name = "frontend", order = order, root = frontendModels, floors = frontend)
+    }
+    s"loonwerks' SysML-CASE models resolve as in the pilot ($order)" in {
+      compareInOrder(name = "sysmlcase", order = order, root = sysmlCaseModels, floors = (2854, 4866, 6572, 9250, 1796, 7410),
+        aadl = aadlReleaseDir)
     }
   }
 }
