@@ -1119,18 +1119,17 @@ object TypeChecker {
               }
               assert(invokeExp.args.nonEmpty, "Expecting the constructed type's name")
               val typeNameExp = invokeExp.args(0)
-              val typeInfo: TypeInfo = nameIds(typeNameExp) match {
-                case Some(ids) =>
-                  scope.resolveType(typeHierarchy, ids) match {
-                    case Some(ti) => ti
-                    case _ =>
-                      TypeChecker.reportError(typeNameExp.posOpt, s"Could not resolve type ${(ids, "::")}.", reporter)
-                      return (invokeExp, None())
-                  }
-                case _ =>
-                  TypeChecker.reportError(typeNameExp.posOpt, "Expecting a type name.", reporter)
-                  return (invokeExp, None())
+              val idsOpt = nameIds(typeNameExp)
+              if (idsOpt.isEmpty) {
+                TypeChecker.reportError(typeNameExp.posOpt, "Expecting a type name.", reporter)
+                return (invokeExp, None())
               }
+              val typeInfoOpt = scope.resolveType(typeHierarchy, idsOpt.get)
+              if (typeInfoOpt.isEmpty) {
+                TypeChecker.reportError(typeNameExp.posOpt, s"Could not resolve type ${(idsOpt.get, "::")}.", reporter)
+                return (invokeExp, None())
+              }
+              val typeInfo = typeInfoOpt.get
               val typed: SAST.Typed = SAST.Typed.Name(typeInfo.name)
               val newTypeNameExp: AST.Exp = AST.Exp.Ident(
                 id = AST.Id(typeInfo.name(typeInfo.name.size - 1), AST.Attr(typeNameExp.posOpt)),

@@ -47,7 +47,7 @@ object GlobalDeclarationResolver {
         currentImports = currentImports :+ i
 
       case a: SysmlAst.AliasMember =>
-        // looked up when used (Lookup.aliasTarget), from here
+        // looked up when used, from its namespace (Lookup.aliasTarget)
         getId(a.identification, a.posOpt) match {
           case (Some(id), posOpt) =>
             val name = currentName :+ id
@@ -58,7 +58,7 @@ object GlobalDeclarationResolver {
                 owner = currentName,
                 id = id,
                 target = Util.ids2string(a.target.ids),
-                scope = scope(packageName, currentImports, name),
+                visibility = a.visibility,
                 posOpt = posOpt),
               posOpt = posOpt)
           case _ =>
@@ -509,6 +509,12 @@ object GlobalDeclarationResolver {
           val savedCurrentName = currentName
           currentName = owner
           resolveElement(d)
+          currentName = savedCurrentName
+        case a: SysmlAst.AliasMember =>
+          // an alias in a definition: declared as a member of the owner (owner::id), like a nested definition
+          val savedCurrentName = currentName
+          currentName = owner
+          resolveElement(a)
           currentName = savedCurrentName
         case i =>
           GlobalDeclarationResolver.reportWarn(i.posOpt, s"Need to handle member: ${i}", reporter)

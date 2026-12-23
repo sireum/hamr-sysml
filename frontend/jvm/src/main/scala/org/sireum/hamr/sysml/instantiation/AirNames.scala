@@ -12,7 +12,8 @@ import org.sireum.lang.{ast => AST}
   * ...). The model is resolved with the library's names, and the AIR of an instantiated model is then renamed
   * (toAir): classifiers, classifier property values, and the names, types and state variables' classifiers in its
   * GUMBO annexes. A name in HAMR_Base_Types is first the same name in Base_Types (an alias or a re-exported member,
-  * as written in GUMBO, or Character). A library with AADL's names (HAMR's older copy) needs no renaming. */
+  * as written in GUMBO, or Character). A library with AADL's names (HAMR's older copy) needs no renaming. A model's
+  * own renames come with it (toAir's extra): an enum-wrapping data def is its enum def (Instantiate.wrappedEnumH). */
 object AirNames {
 
   val baseTypes: String = "Base_Types"
@@ -31,6 +32,19 @@ object AirNames {
 
   /** The AIR name of the type with library name name. */
   @pure def airName(name0: ISZ[String]): ISZ[String] = {
+    return airNameWith(ISZ(), name0)
+  }
+
+  /** The AIR name of the type with library or model name name0: its entry in extra if it has one (a model's own
+    * renames, e.g. an enum-wrapping data def to its enum def: Instantiate.wrappedEnumH), else airName's. */
+  @pure def airNameWith(extra: ISZ[(ISZ[String], ISZ[String])], name0: ISZ[String]): ISZ[String] = {
+    var k: Z = 0
+    while (k < extra.size) {
+      if (extra(k)._1 == name0) {
+        return extra(k)._2
+      }
+      k = k + 1
+    }
     val name: ISZ[String] =
       if (name0.size == 2 && name0(0) == hamrBaseTypes && name0(1) != "Character") ISZ(baseTypes, name0(1))
       else name0
@@ -60,49 +74,57 @@ object AirNames {
     return air
   }
 
-  /** The AIR name of the classifier with library name name (segments separated by "::"). */
-  @pure def airClassifierName(name: String): String = {
+  /** The AIR name of the classifier with library or model name name (segments separated by "::"; extra: as in
+    * airNameWith). */
+  @pure def airClassifierName(extra: ISZ[(ISZ[String], ISZ[String])], name: String): String = {
     val ids = ops.StringOps(name).split((c: C) => c == ':')
-    val n = airName(ids)
+    val n = airNameWith(extra, ids)
     return if (n == ids) name else st"${(n, "::")}".render
   }
 
-  /** a with the base types' library names renamed to their AIR names. */
-  def toAir(a: ir.Aadl): ir.Aadl = {
-    val r = Renamer()
+  /** a with the base types' library names renamed to their AIR names, and the names in extra to theirs (as in
+    * airNameWith): classifiers, classifier property values, and the names, types and state variables' classifiers
+    * in its GUMBO annexes. */
+  def toAir(a: ir.Aadl, extra: ISZ[(ISZ[String], ISZ[String])]): ir.Aadl = {
+    val r = Renamer(extra)
     return r.transformAadl(a).getOrElse(a)
   }
 
-  @record class Renamer() extends MTransformer {
+  @record class Renamer(val extra: ISZ[(ISZ[String], ISZ[String])]) extends MTransformer {
 
     override def preClassifier(o: ir.Classifier): MTransformer.PreResult[ir.Classifier] = {
-      val n = airClassifierName(o.name)
+      val n = airClassifierName(extra, o.name)
       return MTransformer.PreResult(T, if (n == o.name) MNone() else MSome(o(name = n)))
     }
 
     override def preClassifierProp(o: ir.ClassifierProp): MTransformer.PreResult[ir.PropertyValue] = {
-      val n = airClassifierName(o.name)
+      val n = airClassifierName(extra, o.name)
       return MTransformer.PreResult(T, if (n == o.name) MNone() else MSome(o(name = n)))
     }
 
     override def preGclStateVar(o: ir.GclStateVar): MTransformer.PreResult[ir.GclStateVar] = {
-      val n = airClassifierName(o.classifier)
+      val n = airClassifierName(extra, o.classifier)
       return MTransformer.PreResult(T, if (n == o.classifier) MNone() else MSome(o(classifier = n)))
     }
 
     override def pre_langastName(o: AST.Name): MTransformer.PreResult[AST.Name] = {
       val ids: ISZ[String] = for (id <- o.ids) yield id.value
-      val n = airName(ids)
+      val n = airNameWith(extra, ids)
       if (n == ids) {
         return MTransformer.PreResult(T, MNone())
       }
-      // (a renamed name has as many segments as its AIR name: each keeps its position)
-      val newIds: ISZ[AST.Id] = for (i <- o.ids.indices) yield o.ids(i)(value = n(i))
+      if (n.size == ids.size) {
+        // each segment keeps its position
+        val newIds: ISZ[AST.Id] = for (i <- o.ids.indices) yield o.ids(i)(value = n(i))
+        return MTransformer.PreResult(T, MSome(o(ids = newIds)))
+      }
+      // (a model's rename may have another number of segments: each new one has the whole name's position)
+      val newIds: ISZ[AST.Id] = for (s <- n) yield AST.Id(value = s, attr = AST.Attr(posOpt = o.attr.posOpt))
       return MTransformer.PreResult(T, MSome(o(ids = newIds)))
     }
 
     override def pre_langastTypedName(o: AST.Typed.Name): MTransformer.PreResult[AST.Typed] = {
-      val n = airName(o.ids)
+      val n = airNameWith(extra, o.ids)
       return MTransformer.PreResult(T, if (n == o.ids) MNone() else MSome(o(ids = n)))
     }
   }

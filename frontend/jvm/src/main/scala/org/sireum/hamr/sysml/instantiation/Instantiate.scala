@@ -28,6 +28,9 @@ object Instantiate {
 
     var hasGumbo: B = F
 
+    // enumWrapperOf's results, by data def name
+    var enumWrappers: HashMap[ISZ[String], Option[(TypeInfo.EnumDefinition, ISZ[ir.Property])]] = HashMap.empty
+
     def getDefinition(t: Typed): Option[TypeInfo.DefinitionTypeInfo] = {
       t match {
         case t: Typed.Name =>
@@ -68,11 +71,11 @@ object Instantiate {
           injectAadlBaseTypes()
         }
 
-        // AIR names the AADL base types as AADL does (AirNames)
+        // AIR names the AADL base types as AADL does, and an enum-wrapping data def by its enum def (AirNames)
         aadls = aadls :+ (AirNames.toAir(ir.Aadl(
           components = ISZ(system),
           annexLib = gumboLibraries,
-          dataComponents = dataComponents.values)), sysRoot.posOpt)
+          dataComponents = dataComponents.values), enumWrapperRenames()), sysRoot.posOpt)
       }
 
       return Some((typeHierarchy, aadls))
@@ -144,9 +147,9 @@ object Instantiate {
     def instantiateComponent(p: TypeInfo.DefinitionTypeInfo, processingDatatype: B, idPath: ISZ[String], posOpt: Option[Position]): ir.Component = {
       assert(InstantiateUtil.isAadlComponent(p.name, typeHierarchy))
 
-      // an AADL data part def wrapping an enum def is that enumeration (wrappedEnumH)
-      wrappedEnumH(p.name) match {
-        case Some(e) => return processEnum(e, idPath)
+      // an AADL data part def wrapping an enum def is that enumeration (enumWrapperOf)
+      enumWrapperOf(p.name) match {
+        case Some((e, ownProperties)) => return processEnumWrapper(p.name, e, ownProperties, idPath)
         case _ =>
       }
 
@@ -286,13 +289,17 @@ object Instantiate {
             case SysmlAst.AttributeUsage(prefix, cue @ SysmlAst.CommonUsageElements(
               _, _, ISZ(SysmlAst.RedefinitionsSpecialization(ISZ(SysmlAst.Name(ISZ(SysmlAst.Id("Queue_Size")))))), fv, _, _))=>
               fv match {
-                case Some(SysmlAst.FeatureValue(_, _, _, AST.Exp.LitZ(value))) =>
-                  if (value < 1) {
-                    reportErrorH(optPosOpt, "Queue size must be greater than 0")
+                case Some(f) =>
+                  // (also written with the property's constructor, new Queue_Size(n): constructedValue)
+                  constructedValue(f.exp) match {
+                    case AST.Exp.LitZ(value) =>
+                      if (value < 1) {
+                        reportErrorH(optPosOpt, "Queue size must be greater than 0")
+                      }
+                      queueSize = value
+                    case _ =>
+                      reportErrorH(optPosOpt, "Expected an integer")
                   }
-                  queueSize = value
-                case Some(_) =>
-                  reportErrorH(optPosOpt, "Expected an integer")
                 case _ =>
                   reportErrorH(optPosOpt, "Queue size must be provided")
               }
@@ -619,6 +626,13 @@ object Instantiate {
       }
     }
 
+    /** e's value argument if e constructs a value from one, `new T(v)` (e.g. a property's value written with the
+      * property's constructor), else e. */
+    @strictpure def constructedValue(e: AST.Exp): AST.Exp = e match {
+      case f: AST.Exp.Invoke if f.ident.id.value == UIF.SysmlConstructorExpression && f.args.size == 2 => f.args(1)
+      case _ => e
+    }
+
     @pure def processValue(exp: AST.Exp): ISZ[ir.PropertyValue] = {
       exp match {
         case sel: AST.Exp.Ref =>
@@ -733,6 +747,14 @@ object Instantiate {
                     reportErrorH(exp.posOpt, "The low and high values of a range expression must be unit properties")
                     return ISZ()
                 }
+              case UIF.SysmlConstructorExpression =>
+                // new T(v), e.g. new Timing_Properties::Period(10 [ms]): a property value is its one value argument
+                // (args(0) is T)
+                if (f.args.size != 2) {
+                  reportErrorH(f.posOpt, s"A property value constructed with ${f.args.size - 1} arguments is not supported (expecting one)")
+                  return ISZ()
+                }
+                return processValue(f.args(1))
               case x =>
                 reportErrorH(f.posOpt, s"Wasn't expecting UIF: $x")
                 return ISZ()
@@ -982,7 +1004,8 @@ object Instantiate {
       }
     }
 
-    /** The enum def that the AADL data part def name wraps, if it does: its value attribute (AADL::Data's value,
+    /** The enum def that the AADL data part def name wraps, if it does (it is no struct or array, and has no
+      * member but its value and attributes): its value attribute (AADL::Data's value,
       * redefined, or an unnamed usage subsetting it) is typed by an enum def, e.g. `part def Data_Mode :> AADL::Data
       * { attribute :>> value : Mode; }` or `{ :> value : Mode; }`. That is how the AADL working group's Base_Types
       * give a scalar's type (`part def Data_Boolean :> Data { :> value : ScalarValues::Boolean; }`) and how SysML v2
@@ -991,7 +1014,12 @@ object Instantiate {
       * the pilot accepts with a warning (a part feature typed by an attribute def inherits two selfs). */
     def wrappedEnumH(name: ISZ[String]): Option[TypeInfo.EnumDefinition] = {
       typeHierarchy.typeMap.get(name) match {
-        case Some(p: TypeInfo.PartDefinition) if isDescendantOf(InstantiateUtil.AadlDataName, p.name) =>
+        case Some(p: TypeInfo.PartDefinition) if isDescendantOf(InstantiateUtil.AadlDataName, p.name) &&
+          !InstantiateUtil.isAadlStruct(p, typeHierarchy) && !InstantiateUtil.isAadlArray(p, typeHierarchy) &&
+          p.members.partUsages.isEmpty && p.members.referenceUsages.isEmpty &&
+          ops.ISZOps(p.members.unnamedUsages).forall((u: Info.UsageInfo) => subsetsValue(u)) =>
+          // (a struct, an array, or a data def with members other than its value is no wrapper: it keeps its
+          // members)
           // the value attribute (inherited from AADL::Data, typed Base::DataValue, unless redefined), then the
           // unnamed usages subsetting it: the first typed by an enum def
           var candidates: ISZ[Option[Typed]] = ISZ()
@@ -1035,20 +1063,85 @@ object Instantiate {
       return F
     }
 
-    /** The classifier name AIR gives the data type name: the name of the enum def it wraps (wrappedEnumH), else
-      * name. */
+    /** The classifier name AIR gives the data type name: the name of the enum def it wraps, if it adds no property
+      * of its own (enumWrapperOf), else name. */
     def airDatatypeName(name: ISZ[String]): ISZ[String] = {
-      wrappedEnumH(name) match {
-        case Some(e) => return e.name
+      enumWrapperOf(name) match {
+        case Some((e, ownProperties)) if ownProperties.isEmpty => return e.name
         case _ => return name
       }
     }
 
-    def processEnum(e: TypeInfo.EnumDefinition, idPath: ISZ[String]): ir.Component = {
-      if (dataComponents.contains(e.name)) {
-        return dataComponents.get(e.name).get
+    /** For an enum-wrapping AADL data part def (wrappedEnumH): the enum def, and the properties the part def gives
+      * beyond AADL::Data's (processProperties); cached, since processProperties reports. A wrapper with no property
+      * of its own is its enum def in AIR (its classifier is the enum def's); one with properties is a data type of
+      * its own, an enumeration with those properties. */
+    def enumWrapperOf(name: ISZ[String]): Option[(TypeInfo.EnumDefinition, ISZ[ir.Property])] = {
+      enumWrappers.get(name) match {
+        case Some(r) => return r
+        case _ =>
       }
-      val properties: ISZ[ir.Property] = ISZ(
+      var r: Option[(TypeInfo.EnumDefinition, ISZ[ir.Property])] = None()
+      wrappedEnumH(name) match {
+        case Some(e) =>
+          (typeHierarchy.typeMap.get(name), typeHierarchy.typeMap.get(InstantiateUtil.AadlDataName)) match {
+            case (Some(p: TypeInfo.PartDefinition), Some(d: TypeInfo.PartDefinition)) =>
+              val base = processProperties(d)
+              r = Some((e, for (prop <- processProperties(p) if !ops.ISZOps(base).contains(prop)) yield prop))
+            case _ =>
+              r = Some((e, ISZ()))
+          }
+        case _ =>
+      }
+      enumWrappers = enumWrappers + name ~> r
+      return r
+    }
+
+    /** Each enum-wrapping data def that AIR names by its enum def (airDatatypeName), with that name (AirNames.toAir:
+      * GUMBO annexes may name the wrapper). */
+    def enumWrapperRenames(): ISZ[(ISZ[String], ISZ[String])] = {
+      var r: ISZ[(ISZ[String], ISZ[String])] = ISZ()
+      for (e <- typeHierarchy.typeMap.entries) {
+        e._2 match {
+          case p: TypeInfo.PartDefinition if isDescendantOf(InstantiateUtil.AadlDataName, p.name) =>
+            val n = airDatatypeName(p.name)
+            if (n != p.name) {
+              r = r :+ ((p.name, n))
+            }
+          case _ =>
+        }
+      }
+      return r
+    }
+
+    /** The data component of an enum-wrapping data def (enumWrapperOf) used at idPath. */
+    def processEnumWrapper(name: ISZ[String], e: TypeInfo.EnumDefinition, ownProperties: ISZ[ir.Property],
+                           idPath: ISZ[String]): ir.Component = {
+      if (ownProperties.isEmpty) {
+        return processEnum(e, idPath)
+      }
+      return processEnumAs(e = e, classifierName = name, extraProperties = ownProperties, idPath = idPath)
+    }
+
+    /** The data component of enum def e used at idPath (named by its last id): an AADL enumeration named after e. */
+    def processEnum(e: TypeInfo.EnumDefinition, idPath: ISZ[String]): ir.Component = {
+      return processEnumAs(e = e, classifierName = e.name, extraProperties = ISZ(), idPath = idPath)
+    }
+
+    /** The data component of an enumeration with e's enumerators, named classifierName, with extraProperties after
+      * its representation and enumerators, used at idPath (named by its last id). The data component is made once
+      * per classifierName (dataComponents, with the identifier of its first use); each use gets its own identifier. */
+    def processEnumAs(e: TypeInfo.EnumDefinition, classifierName: ISZ[String], extraProperties: ISZ[ir.Property],
+                      idPath: ISZ[String]): ir.Component = {
+      val id: ISZ[String] =
+        if (idPath.nonEmpty) ISZ(ops.ISZOps(idPath).last)
+        else ISZ()
+
+      dataComponents.get(classifierName) match {
+        case Some(c) => return c(identifier = ir.Name(id, None()))
+        case _ =>
+      }
+      val properties: ISZ[ir.Property] = ISZ[ir.Property](
         ir.Property(
           name = ir.Name(ISZ("Data_Model::Data_Representation"), None()),
           propertyValues = ISZ(ir.ValueProp("Enum")),
@@ -1057,16 +1150,12 @@ object Instantiate {
           name = ir.Name(ISZ("Data_Model::Enumerators"), None()),
           propertyValues = for (e <- e.elements.keys) yield ir.ValueProp(e),
           appliesTo = ISZ())
-      )
-
-      val id: ISZ[String] =
-        if (idPath.nonEmpty) ISZ(ops.ISZOps(idPath).last)
-        else ISZ()
+      ) ++ extraProperties
 
       val enumComponent = ir.Component(
         identifier = ir.Name(id, None()),
         category = ir.ComponentCategory.Data,
-        classifier = Some(ir.Classifier(st"${(e.name, "::")}".render)),
+        classifier = Some(ir.Classifier(st"${(classifierName, "::")}".render)),
         features = ISZ(),
         subComponents = ISZ(),
         connections = ISZ(),
@@ -1077,7 +1166,7 @@ object Instantiate {
         annexes = ISZ(),
         uriFrag = "")
 
-      dataComponents = dataComponents + e.name ~> enumComponent
+      dataComponents = dataComponents + classifierName ~> enumComponent
 
       return enumComponent
     }
@@ -1099,9 +1188,9 @@ object Instantiate {
         return None()
       }
 
-      // an AADL data part def wrapping an enum def is that enumeration, kept by the enum def's name (processEnum)
-      wrappedEnumH(typeName) match {
-        case Some(e) => return Some(processEnum(e, idPath))
+      // an AADL data part def wrapping an enum def is that enumeration (enumWrapperOf)
+      enumWrapperOf(typeName) match {
+        case Some((e, ownProperties)) => return Some(processEnumWrapper(typeName, e, ownProperties, idPath))
         case _ =>
       }
 

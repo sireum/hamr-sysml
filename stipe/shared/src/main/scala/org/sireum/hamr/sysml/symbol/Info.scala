@@ -123,40 +123,12 @@ object Scope {
       }
     }
 
-    /** The full name of the element of the kind that name denotes here (Lookup): name from the root; else its
-      * first segment as an own member or alias of each enclosing namespace, innermost first, down to the package
-      * (owned members come before imports, as in the pilot and the KerML specification); else through this scope's
-      * imports, in order (the first that finds one: the pilot's order); else as a member of the package. */
+    /** The full name of the element of the kind that name denotes here: looked up from the innermost enclosing
+      * namespace outward, then from the root (Lookup.lexical). The innermost is enclosingName, or the package if
+      * enclosingName is outside it (a package's own members' scope has the package's owner as enclosingName). */
     @pure def resolveQName(th: TypeHierarchy, name: ISZ[String], kind: LookupKind.Type): Option[ISZ[String]] = {
-      val globalOpt = Lookup.qualified(th, name, kind, 0)
-      if (globalOpt.nonEmpty) {
-        return globalOpt
-      }
-
-      var en = enclosingName
-      while (en.size >= packageName.size && en.nonEmpty) {
-        val enclosedOpt = Lookup.local(th, en, name, kind, 0)
-        if (enclosedOpt.nonEmpty) {
-          return enclosedOpt
-        }
-        if (en == packageName) {
-          en = ISZ()
-        } else {
-          en = ops.ISZOps(en).dropRight(1)
-        }
-      }
-
-      var i: Z = 0
-      while (i < imports.size) {
-        val importedOpt = Lookup.viaImport(th = th, im = imports(i), relativeTo = packageName, name = name,
-          kind = kind, depth = 0)
-        if (importedOpt.nonEmpty) {
-          return importedOpt
-        }
-        i = i + 1
-      }
-
-      return Lookup.qualified(th, packageName ++ name, kind, 0)
+      val ns: ISZ[String] = if (enclosingName.size >= packageName.size) enclosingName else packageName
+      return Lookup.lexical(th = th, ns = ns, name = name, kind = kind, noImportsOf = ISZ(), depth = 0)
     }
   }
 }
@@ -169,11 +141,16 @@ object Scope {
   "Namespace"
 }
 
-/** Lookup of names through namespaces, as the pilot does: a namespace's members are its own (declared under its
-  * name), then its aliases (their targets), then, in order, the members its public imports bring (the first import
-  * that brings one; recursively, depth first). Where two imports bring different elements with the same name, the
-  * first import wins (the pilot's choice; the KerML specification makes neither visible). Lookups more than
-  * maxDepth namespaces or aliases deep (a cycle of imports or aliases) find nothing. */
+/** Lookup of names through namespaces, as SysML v2 orders it. From a namespace, a name's first segment is looked up
+  * in it and then in each enclosing namespace, innermost first: at each, its own members and aliases, then the
+  * members its imports bring, in order; then at the root. The first namespace where the first segment is found
+  * decides: the rest of the name is looked up as members from there, and if one is missing the name denotes nothing
+  * (an owned namespace hides an imported or outer one of the same name). A member of a namespace, seen from outside
+  * it (a qualified name's later segments, or what an import brings), is its own member, else its public alias's
+  * target, else the first that one of its public imports brings. An import's target is looked up from the importing
+  * namespace without that namespace's imports. Where two imports bring different elements with the same name, the
+  * first import wins (the pilot's choice; the KerML specification makes neither visible). Lookups more than maxDepth
+  * namespaces, imports or aliases deep (a cycle) find nothing. */
 object Lookup {
 
   val maxDepth: Z = 64
@@ -192,9 +169,53 @@ object Lookup {
     }
   }
 
-  /** The full name of the element of the kind that a name from the root denotes: a declared full name; else its
-    * last segment as a member (member) of the namespace that the rest denotes; a one-segment name is a root
-    * element or a root alias. */
+  /** The kind a name's first segment must denote: the name's kind for a one-segment name, else a namespace. */
+  @strictpure def firstKind(name: ISZ[String], kind: LookupKind.Type): LookupKind.Type =
+    if (name.size == 1) kind else LookupKind.Namespace
+
+  /** The full name of the element of the kind that name denotes from namespace ns (a full name; empty for the root):
+    * its first segment looked up in ns and each enclosing namespace, innermost first (own members and aliases, then
+    * what the namespace's imports bring, unless it is noImportsOf), then at the root; the rest as members of the
+    * first (memberPath). */
+  @pure def lexical(th: TypeHierarchy, ns: ISZ[String], name: ISZ[String], kind: LookupKind.Type,
+                    noImportsOf: ISZ[String], depth: Z): Option[ISZ[String]] = {
+    if (name.isEmpty || depth > maxDepth) {
+      return None()
+    }
+    val fk = firstKind(name, kind)
+    var en = ns
+    while (en.nonEmpty) {
+      val n0 = en :+ name(0)
+      if (has(th, n0, fk)) {
+        return rest(th = th, first = n0, name = name, kind = kind, depth = depth + 1)
+      }
+      th.nameMap.get(n0) match {
+        case Some(a: Info.Alias) =>
+          aliasTarget(th, a, fk, depth + 1) match {
+            case Some(target) => return rest(th = th, first = target, name = name, kind = kind, depth = depth + 1)
+            case _ => return None()
+          }
+        case _ =>
+      }
+      if (en != noImportsOf) {
+        th.nameMap.get(en) match {
+          case Some(p: Info.Package) =>
+            for (im <- p.imports) {
+              val r = viaImport(th = th, im = im, owner = en, name = name, kind = kind, depth = depth + 1)
+              if (r.nonEmpty) {
+                return r
+              }
+            }
+          case _ =>
+        }
+      }
+      en = ops.ISZOps(en).dropRight(1)
+    }
+    return qualified(th, name, kind, depth + 1)
+  }
+
+  /** The full name of the element of the kind that name denotes from the root: a declared full name; else its first
+    * segment a root element or root alias, the rest members of it (memberPath). */
   @pure def qualified(th: TypeHierarchy, name: ISZ[String], kind: LookupKind.Type, depth: Z): Option[ISZ[String]] = {
     if (name.isEmpty || depth > maxDepth) {
       return None()
@@ -202,46 +223,48 @@ object Lookup {
     if (has(th, name, kind)) {
       return Some(name)
     }
+    val n0: ISZ[String] = ISZ(name(0))
+    val fk = firstKind(name, kind)
+    if (has(th, n0, fk)) {
+      return rest(th = th, first = n0, name = name, kind = kind, depth = depth + 1)
+    }
+    th.nameMap.get(n0) match {
+      case Some(a: Info.Alias) =>
+        aliasTarget(th, a, fk, depth + 1) match {
+          case Some(target) => return rest(th = th, first = target, name = name, kind = kind, depth = depth + 1)
+          case _ => return None()
+        }
+      case _ => return None()
+    }
+  }
+
+  /** The full name that name denotes once its first segment is found as first: first itself for a one-segment
+    * name, else the rest of name as members of first (memberPath). */
+  @pure def rest(th: TypeHierarchy, first: ISZ[String], name: ISZ[String], kind: LookupKind.Type, depth: Z): Option[ISZ[String]] = {
     if (name.size == 1) {
-      th.nameMap.get(name) match {
-        case Some(a: Info.Alias) => return aliasTarget(th, a, kind, depth + 1)
+      return Some(first)
+    }
+    return memberPath(th = th, ns = first, ids = ops.ISZOps(name).drop(1), kind = kind, depth = depth)
+  }
+
+  /** The full name of the element of the kind that ids denote as members of namespace ns, each a member (member) of
+    * the one before, the last of the kind. */
+  @pure def memberPath(th: TypeHierarchy, ns: ISZ[String], ids: ISZ[String], kind: LookupKind.Type, depth: Z): Option[ISZ[String]] = {
+    var cur = ns
+    var i: Z = 0
+    while (i < ids.size) {
+      val k: LookupKind.Type = if (i == ids.size - 1) kind else LookupKind.Namespace
+      member(th = th, ns = cur, id = ids(i), kind = k, depth = depth + 1) match {
+        case Some(n) => cur = n
         case _ => return None()
       }
+      i = i + 1
     }
-    qualified(th, ops.ISZOps(name).dropRight(1), LookupKind.Namespace, depth + 1) match {
-      case Some(ns) => return member(th, ns, name(name.size - 1), kind, depth + 1)
-      case _ => return None()
-    }
+    return Some(cur)
   }
 
-  /** The full name of the element of the kind that name denotes from namespace ns, its first segment an own
-    * member or alias of ns (not one that ns's imports bring), each next one a member of the one before. */
-  @pure def local(th: TypeHierarchy, ns: ISZ[String], name: ISZ[String], kind: LookupKind.Type, depth: Z): Option[ISZ[String]] = {
-    if (name.isEmpty || depth > maxDepth) {
-      return None()
-    }
-    val firstKind: LookupKind.Type = if (name.size == 1) kind else LookupKind.Namespace
-    val n0 = ns :+ name(0)
-    val aliasOpt: Option[Info.Alias] = th.nameMap.get(n0) match {
-      case Some(a: Info.Alias) => Some(a)
-      case _ => None()
-    }
-    val firstOpt: Option[ISZ[String]] =
-      if (has(th, n0, firstKind)) Some(n0)
-      else if (aliasOpt.nonEmpty) aliasTarget(th, aliasOpt.get, firstKind, depth + 1)
-      else None()
-    firstOpt match {
-      case Some(first) =>
-        if (name.size == 1) {
-          return firstOpt
-        }
-        return qualified(th, first ++ ops.ISZOps(name).drop(1), kind, depth + 1)
-      case _ => return None()
-    }
-  }
-
-  /** The full name of the element of the kind that namespace ns (a full name) has as member id: its own, else its
-    * alias's target, else the first that one of its public imports brings, in order. */
+  /** The full name of the element of the kind that namespace ns (a full name) has as member id, seen from outside ns:
+    * its own, else its public alias's target, else the first that one of its public imports brings, in order. */
   @pure def member(th: TypeHierarchy, ns: ISZ[String], id: String, kind: LookupKind.Type, depth: Z): Option[ISZ[String]] = {
     if (depth > maxDepth) {
       return None()
@@ -251,31 +274,26 @@ object Lookup {
       return Some(n)
     }
     th.nameMap.get(n) match {
-      case Some(a: Info.Alias) => return aliasTarget(th, a, kind, depth + 1)
+      case Some(a: Info.Alias) if a.visibility == Visibility.Public => return aliasTarget(th, a, kind, depth + 1)
       case _ =>
     }
     th.nameMap.get(ns) match {
       case Some(p: Info.Package) =>
-        var i: Z = 0
-        while (i < p.imports.size) {
-          val im = p.imports(i)
-          if (im.visibility == Visibility.Public) {
-            val r = viaImport(th = th, im = im, relativeTo = ISZ(), name = ISZ(id), kind = kind, depth = depth + 1)
-            if (r.nonEmpty) {
-              return r
-            }
+        for (im <- p.imports if im.visibility == Visibility.Public) {
+          val r = viaImport(th = th, im = im, owner = ns, name = ISZ(id), kind = kind, depth = depth + 1)
+          if (r.nonEmpty) {
+            return r
           }
-          i = i + 1
         }
       case _ =>
     }
     return None()
   }
 
-  /** The full name of the element of the kind that name denotes through import im: for `X::*`, name as members
-    * from X on (its first segment a member of X); for `X::Y`, name if its first segment is Y (Y's member path). X is
-    * a name from the root, else relative to relativeTo (if not empty). */
-  @pure def viaImport(th: TypeHierarchy, im: SAST.SysmlAst.Import, relativeTo: ISZ[String], name: ISZ[String],
+  /** The full name of the element of the kind that name denotes through import im of namespace owner: for `X::*`,
+    * name as members of X (memberPath); for `X::Y`, Y and the rest of name as its members, if name's first segment
+    * is Y. X (or X::Y) is looked up from owner without owner's imports (lexical). */
+  @pure def viaImport(th: TypeHierarchy, im: SAST.SysmlAst.Import, owner: ISZ[String], name: ISZ[String],
                       kind: LookupKind.Type, depth: Z): Option[ISZ[String]] = {
     if (name.isEmpty || depth > maxDepth) {
       return None()
@@ -287,23 +305,30 @@ object Lookup {
     if (im.starStar) {
       halt("'**' imports are not currently supported")
     }
-    if (!im.star && (target.isEmpty || target(target.size - 1) != name(0))) {
+    if (target.isEmpty) {
       return None()
     }
-    val path: ISZ[String] = if (im.star) target ++ name else target ++ ops.ISZOps(name).drop(1)
-    val r = qualified(th, path, kind, depth + 1)
-    if (r.nonEmpty || relativeTo.isEmpty) {
-      return r
+    if (im.star) {
+      lexical(th = th, ns = owner, name = target, kind = LookupKind.Namespace, noImportsOf = owner,
+        depth = depth + 1) match {
+        case Some(x) => return memberPath(th = th, ns = x, ids = name, kind = kind, depth = depth + 1)
+        case _ => return None()
+      }
     }
-    return qualified(th, relativeTo ++ path, kind, depth + 1)
+    if (target(target.size - 1) != name(0)) {
+      return None()
+    }
+    lexical(th = th, ns = owner, name = target, kind = firstKind(name, kind), noImportsOf = owner,
+      depth = depth + 1) match {
+      case Some(y) => return rest(th = th, first = y, name = name, kind = kind, depth = depth + 1)
+      case _ => return None()
+    }
   }
 
-  /** The full name of the element of the kind that alias a's target denotes, looked up from where a is declared. */
+  /** The full name of the element of the kind that alias a's target denotes, looked up from the namespace that
+    * declares a (lexical, with all of its imports, wherever they are declared). */
   @pure def aliasTarget(th: TypeHierarchy, a: Info.Alias, kind: LookupKind.Type, depth: Z): Option[ISZ[String]] = {
-    if (depth > maxDepth) {
-      return None()
-    }
-    return a.scope.resolveQName(th, a.target, kind)
+    return lexical(th = th, ns = a.owner, name = a.target, kind = kind, noImportsOf = ISZ(), depth = depth + 1)
   }
 }
 
@@ -318,11 +343,12 @@ object Lookup {
 }
 
 object Info {
-  /** An alias, `alias id for target;`, in namespace owner: target as written, looked up in scope (Lookup). */
+  /** An alias, `alias id for target;`, in namespace owner: target as written, looked up from owner
+    * (Lookup.aliasTarget); outside owner only a public alias is visible. */
   @datatype class Alias(val owner: ISZ[String],
                         val id: String,
                         val target: ISZ[String],
-                        val scope: Scope.Global,
+                        val visibility: SAST.SysmlAst.Visibility.Type,
                         val posOpt: Option[Position]) extends Info {
     @pure override def name: ISZ[String] = {
       return owner :+ id
