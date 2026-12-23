@@ -113,6 +113,53 @@ class SysmlAdapterUnitTest extends TestSuite {
     assert(ix.symbolAt(0).isEmpty)
   }
 
+  "declarations: name and item spans of the other indexed kinds (Codex p5d #6)" in {
+    val src =
+      """package Q {
+        |    port def DP { inout item payload : Base_Types::Integer_32; }
+        |    connection def PC { end port source : DP; end port target : DP; }
+        |    attribute def Speed :> Base_Types::Integer_32;
+        |    interface def IF { end port a : DP; end port b : DP; }
+        |    allocation def Bind { end part sw : Base_Types::Integer_32; end part hw : Base_Types::Integer_32; }
+        |    enum def Mode { enum On; enum Off; }
+        |    metadata def Note;
+        |    part def Sys {
+        |        port p : DP;
+        |        ref r : DP;
+        |        connection c : PC
+        |            connect p to p;
+        |        allocation b : Bind
+        |            allocate p to p;
+        |    }
+        |}
+        |""".stripMargin
+    val ix = build(src)
+    def decl(kind: SysmlSymbolKind.Type, name: Predef.String, item: Predef.String): SysmlSymbol = {
+      val ds = ix.symbols.elements.filter(x => x.kind == kind && x.name == String(name))
+      assert(ds.size == 1, (kind, name, ix.symbols.elements.map(x => (x.kind, x.name))))
+      assert(text(ix, ds.head.span) == item, (kind, text(ix, ds.head.span)))
+      assert(text(ix, ds.head.nameSpanOpt.get) == name, (kind, text(ix, ds.head.nameSpanOpt.get)))
+      ds.head
+    }
+    decl(SysmlSymbolKind.PortDefinition, "DP", "port def DP { inout item payload : Base_Types::Integer_32; }")
+    val item = decl(SysmlSymbolKind.ItemUsage, "payload", "inout item payload : Base_Types::Integer_32;")
+    assert(item.direction == String("inout") && item.typeName == String("Base_Types::Integer_32"))
+    decl(SysmlSymbolKind.ConnectionDefinition, "PC", "connection def PC { end port source : DP; end port target : DP; }")
+    decl(SysmlSymbolKind.AttributeDefinition, "Speed", "attribute def Speed :> Base_Types::Integer_32;")
+    decl(SysmlSymbolKind.InterfaceDefinition, "IF", "interface def IF { end port a : DP; end port b : DP; }")
+    decl(SysmlSymbolKind.AllocationDefinition, "Bind",
+      "allocation def Bind { end part sw : Base_Types::Integer_32; end part hw : Base_Types::Integer_32; }")
+    decl(SysmlSymbolKind.EnumerationDefinition, "Mode", "enum def Mode { enum On; enum Off; }")
+    // (a metadata definition: hamr/sysml's builder never builds one, `visitMetadataDefinition` is not called, so none is
+    // indexed; the index's case waits for it)
+    assert(!ix.symbols.elements.exists(x => x.kind == SysmlSymbolKind.MetadataDefinition || x.name == String("Note")))
+    val sys = decl(SysmlSymbolKind.PartDefinition, "Sys", src.substring(src.indexOf("part def Sys"), src.lastIndexOf("    }") + 5))
+    assert(decl(SysmlSymbolKind.PortUsage, "p", "port p : DP;").owner == sys.id)
+    assert(decl(SysmlSymbolKind.ReferenceUsage, "r", "ref r : DP;").typeName == String("DP"))
+    decl(SysmlSymbolKind.ConnectionUsage, "c", "connection c : PC\n            connect p to p;")
+    decl(SysmlSymbolKind.AllocationUsage, "b", "allocation b : Bind\n            allocate p to p;")
+  }
+
   "GUMBO: the annex delimiters, the re-scan in the SysML dialect, every clause kind" in {
     val ix = build(fixture)
     val t = one(ix.definition(String("Thermostat")))
@@ -329,7 +376,11 @@ class SysmlAdapterUnitTest extends TestSuite {
     val rb = clause(GumboClauseKind.SchemaRef, "b")
     assert(ra >= 0 && rb >= 0)
     caught(withClause(ra, x => x(span = ga.clauses(rb).span)), "schema element span differs")
-    caught(withClause(ra, x => x(nameSpan = ga.clauses(rb).nameSpan)), "schema element spans not its names")
+    caught(withClause(ra, x => x(nameSpan = ga.clauses(rb).nameSpan)), "schema element name or references differ")
+    // the same name elsewhere (the component alias `a`), and the reference dropped (Codex p5d #5)
+    val aa = clause(GumboClauseKind.ComponentAlias, "a")
+    caught(withClause(ra, x => x(nameSpan = ga.clauses(aa).nameSpan)), "schema element name or references differ")
+    caught(withClause(ra, x => x(refs = ISZ())), "schema element name or references differ")
   }
 
   "the minimal lexer follows the grammar's edge cases" in {

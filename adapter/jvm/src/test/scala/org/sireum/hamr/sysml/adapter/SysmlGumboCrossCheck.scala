@@ -455,12 +455,6 @@ object SysmlGumboCrossCheck {
         val lbl = if (c.refs.size > 1) s" @ ${c.refs(1)._1.value}" else ""
         s"ref ${c.name.value}$lbl"
       }
-    // (each element's name and references are what their spans hold in the source)
-    for (c <- rschemaCs) {
-      val texts = (c.nameSpan +: c.refs.elements.map(_._2)).map(sp => src.text(sp).value.filterNot(_.isWhitespace))
-      val names = c.name.value +: c.refs.elements.map(_._1.value.filterNot(_.isWhitespace))
-      if (texts != names) diffs("schema element spans not its names", s"${described(c)}: ${texts.mkString(", ")}")
-    }
     val rschema = rschemaCs.groupBy(c => ownerPath(a, c))
     for (o <- (rschema.keySet ++ extras.schema.keySet).toSeq.sorted) {
       val as = extras.schema.getOrElse(o, Seq())
@@ -471,7 +465,20 @@ object SysmlGumboCrossCheck {
         for (((d, ap), r) <- as.zip(rs)) ap match {
           case Some(p) =>
             val (sp, ok) = norm(p)
-            if (ok && sp == r.span) counts("schema element spans equal", 1)
+            if (ok && sp == r.span) {
+              counts("schema element spans equal", 1)
+              // (its name and references, from the element's own tokens (Codex p5d #5): `label l`, `c`, `c @ l`)
+              val ts = tokSpans(src, toks, sp.offset, sp.end)
+              val expected: scala.Option[(Span, Seq[(Predef.String, Span)])] = ts.map(_._1) match {
+                case Vector("label", _) => scala.Some((ts(1)._2, Seq()))
+                case Vector(c) => scala.Some((ts(0)._2, Seq((c, ts(0)._2))))
+                case Vector(c, "@", l) => scala.Some((ts(0)._2, Seq((c, ts(0)._2), (l, ts(2)._2))))
+                case _ => scala.None
+              }
+              val got = (r.nameSpan, r.refs.elements.map(x => (x._1.value, x._2)))
+              if (!expected.contains(got)) diffs("schema element name or references differ", s"$o $d: from its tokens $expected, re-scan $got")
+              else counts("schema element names and references equal", 1)
+            }
             else diffs("schema element span differs", s"$o $d: AST ${src.pos(sp)} '${abbrev(src.text(sp))}', re-scan ${src.pos(r.span)} '${abbrev(src.text(r.span))}'")
           case _ => diffs("schema element without position", s"$o $d")
         }
