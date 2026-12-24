@@ -1,8 +1,9 @@
 # SysML/KerML Resolver Design: Port the Pilot Implementation's Semantics
 
-**Status:** draft, 2026-12-19. Phase 0 is done, except one model fix (`GumboC`). Phase 1 is done: HAMR loads
-KerML and SysML files as the pilot does before resolving, checked against the pilot (phase 1 plan). The phase 2
-plan is reviewed (Codex round 9) and accepted. The design was revised after Codex reviews. Decided so far:
+**Status:** draft, 2026-12-24. Phase 0 is done, except one model fix (`GumboC`). Phase 1 is done: HAMR loads
+KerML and SysML files as the pilot does before resolving, checked against the pilot (phase 1 plan). Phase 2 is
+done but for a lexer fix that is waiting to be released (phase 2 plan, "Phase 2 status"). The design was revised
+after Codex reviews. Decided so far:
 
 - Base the resolver on the pilot implementation, and support KerML files.
 - Port the pilot's resolution code to Slang (option B), rather than calling its Java code.
@@ -1200,6 +1201,75 @@ build); aggregate counts are reported besides.
    general types) at every step of a search. The pilot does too, with cheap EMF reads; fewer such calls, with
    the pilot's results, are the next lever. Codex's review of the remaining options: `codex-r20-review.md`
    in the archive.
+
+   **Speed, fourth round (2026-12-24).** `Inheritance.generalTypesOf` keeps a type's general types
+   (`Resolver.generalTypes`) with a per-element stamp (`Model.stamps`: children inserted, references set,
+   implied state changed), once they are settled: every general type and chaining feature resolved, every owned
+   specialization's specific resolved when it was read, and the implied ones computed so that computing them
+   again does nothing. Two Codex reviews found a failed specific that could resolve later without changing the
+   stamp, first between calls and then within one; `InheritanceTest` has both. Results are the same in every
+   comparison; `resolveFile` CPU time fell 9% (four alternating runs each). After it the library's profile has
+   no algorithm that leads: the inclusive leaders overlap through lazy transforms (`computeValueConnector` runs
+   once per feature; its time is other elements' transforms), and the leaves are the model's accessors and
+   Slang's boxing (about 30%). Rejected: `ZSet` as an open-addressing table in `MSZ` (1.5% slower: its cost is
+   the boxers' reads and writes, not `HashSet`'s copying). The next gains are listed in the archive's
+   `speed-options.md`: the library resolved once (below), unboxed storage for the model, the same in Sireum's
+   runtime.
+
+   | Set | pilot | third round | now |
+   |---|---|---|---|
+   | library | 4.4 s | 4.35 s | 3.96 s |
+   | KerML examples | 1.0 s | 0.63 s | 0.53 s |
+   | SysML examples | 8.0 s | 6.1 s | 5.52 s |
+   | HAMR code generator models | 6.1 s | 3.1 s | 2.89 s |
+   | HAMR front end models | 9.2 s | 7.1 s | 6.33 s |
+
+   Memory: the heap in use after a GC with the set alive, as PilotResolve's `-Dheap=true` prints it, for the same
+   two sets (`ResolveHeapTest` with `KERML_RESOLVE_HEAP`, without the comparison's listings; it also prints what
+   the set itself holds, the difference from before loading). Each JVM's own use is included: the port's test
+   JVM holds 70 to 87 MiB before loading.
+
+   | Set | pilot | port | held by the set (port) |
+   |---|---|---|---|
+   | standard library, every file resolved | 222 MiB | 306 MiB | 237 MiB (the model 34 MiB) |
+   | library, AADL libraries and the front end's `sysml-isolette` | 154 MiB | 118 MiB | 32 MiB |
+
+   The fully resolved library takes about 1.4 times the pilot's heap (its 252,639 elements, with those
+   resolution creates, and the resolver's caches); a model with the library as it needs it takes less. Speed
+   comes first (D11); the library resolved once (below) would hold the first only once.
+
+**Phase 2 status (2026-12-24).** Against "done when":
+
+- *Every reference resolves as in the pilot, in each order.* The standard library, the KerML and SysML
+  examples, the code generator's and front end's models, the hand-written and evaluation models and
+  loonwerks' SysML-CASE match in sorted, reverse and shuffled order, but for 23 front end references in the one
+  file HAMR does not load (the pilot's parser-negative test). Implied general types, featuring types, binding
+  connectors and created elements' references differ only where the pilot keeps unresolved names as proxies
+  (43 elements in the SysML examples and their copy in the front end's models; step 7). The listings for
+  the code generator's and front end's models were made again after those models moved to the AADL working
+  group's library (`layout/dumps/pre-stage3-2026-12-23/` keeps the old ones).
+- *The `scope` and `linkedName` Xpect tests pass.* `XpectResolveTest` sets each test up as the pilot's Xpect
+  runner does and runs its 236 `scope` and 194 `linkedName` statements on the port (`scope` lists through
+  `Scopes.allElements`, the port of Xtext's `getAllElements` with KerMLScope's shadowing and KerMLGlobalScope's
+  listing). All pass with the lexer fix below; without it, 4 statements of `VisibilityTests_Import_Scope_0`
+  fail. The cause is `hamr-sysml-parser`'s line note, `'//' ~'*' ...`, written by its `regen.cmd`: the
+  character after `//` may be a line break, so an empty note `//` also takes the next line. The fix,
+  `'//' (~('\n' | '\r' | '*') ...)`, keeps `//*` for block notes; it is regenerated, and waits to be released.
+  None of HAMR's models has code after an empty `//` (their empty notes are followed by comments or blank
+  lines), but any model could. The exclusion of `*` was there before; where it makes HAMR read a file unlike
+  the pilot (whose ANTLR 3 lexer was probed) is listed in `regen.cmd`: `//* ok */` followed by more on its line
+  (one line note in the pilot), `//*` at the end of the file, and an unterminated `//*`. The runner asks each
+  scope as XpectCheck does: listed first, then the listed names looked up in the same scope, whose frames keep
+  what the listing left (`Scopes.searchesFor`, `getSingleElementIn`; a test has Codex's case where this
+  matters); a `linkedName` on a reference with many values fails, as XpectCheck's cast does.
+- *Speed and memory are measured and acceptable.* Faster than the pilot on every set; memory as above, more
+  than the pilot for the fully resolved library and less for a model.
+
+Also found, not fixed: `SysMLv2.g4`'s regular comment, `'/*' ~'{' .*? '*/'` (`regen.cmd`, so that `/*{` is
+left to GUMBO blocks), takes the `*` of an empty comment `/**/` as its character, and so runs to the next
+`*/`, swallowing what is between. No SysML file of the library, the examples or HAMR's models has `/**/`;
+the old front end shares the lexer. To be fixed with the parser's next release, with probes as for the line
+note.
 
 **The library, resolved once.** Reusing a resolved library across models (D4, D11) needs a contract: an
 immutable baseline (the library's files, links and caches as resolved on its own) and resolver-local state for

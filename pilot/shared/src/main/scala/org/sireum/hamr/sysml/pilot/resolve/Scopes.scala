@@ -269,7 +269,7 @@ object Scopes {
 
   // ---------------------------------------------------------------- KerMLScope
 
-  /** getSingleElement of the chain's frame i (then its parents). */
+  /** getSingleElement of the chain's frame i (then its parents), each frame a new scope (as resolution asks). */
   def getSingleElement(r: Resolver, chain: ScopeChain, i: Z, name: QName): Z = {
     if (i == chain.frames.size) {
       return if (chain.global) globalSingleElement(r = r, k = chain.file, referenceType = referenceTypeOf(chain),
@@ -278,16 +278,110 @@ object Scopes {
     if (Names.isGlobalScopeQualification(name)) {
       return getSingleElement(r = r, chain = chain, i = i + 1, name = name)
     }
-    val st = Search(targetqn = None(), findFirst = F, elements = HashSMap.empty, visitedqns = HashSet.empty,
-      isShadowing = F, importingPackages = HashSet.empty)
-    val result = resolveInScope(r = r, st = st, fr = chain.frames(i), targetqn = Some(name), findFirst = T)
-    if (result.nonEmpty) {
-      return result(0)
-    } else if (!st.isShadowing) {
-      return getSingleElement(r = r, chain = chain, i = i + 1, name = name)
-    } else {
-      return -1
+    val st = newSearch
+    val result = singleInFrame(r = r, st = st, fr = chain.frames(i), name = name)
+    return if (result >= 0) result else if (!st.isShadowing) getSingleElement(r = r, chain = chain, i = i + 1, name = name) else -1
+  }
+
+  /** getSingleElement with the chain's scopes kept by the caller: frame i's search is searches(i) (searchesFor), so
+    * that what one call leaves in it (isShadowing, importingPackages) applies to the next, as on the pilot's
+    * KerMLScope objects. Xpect's scope test lists a scope (allElements) and then looks names up in it. */
+  def getSingleElementIn(r: Resolver, chain: ScopeChain, i: Z, name: QName, searches: MSZ[Search]): Z = {
+    if (i == chain.frames.size) {
+      return if (chain.global) globalSingleElement(r = r, k = chain.file, referenceType = referenceTypeOf(chain),
+        name = name) else -1
     }
+    if (Names.isGlobalScopeQualification(name)) {
+      return getSingleElementIn(r = r, chain = chain, i = i + 1, name = name, searches = searches)
+    }
+    val result = singleInFrame(r = r, st = searches(i), fr = chain.frames(i), name = name)
+    return if (result >= 0) result
+    else if (!searches(i).isShadowing) getSingleElementIn(r = r, chain = chain, i = i + 1, name = name, searches = searches)
+    else -1
+  }
+
+  /** The first element found for name in frame fr with search st, or -1. */
+  def singleInFrame(r: Resolver, st: Search, fr: ScopeFrame, name: QName): Z = {
+    val result = resolveInScope(r = r, st = st, fr = fr, targetqn = Some(name), findFirst = T)
+    return if (result.nonEmpty) result(0) else -1
+  }
+
+  /** A KerMLScope's state when it is created. */
+  @pure def newSearch: Search = {
+    return Search(targetqn = None(), findFirst = F, elements = HashSMap.empty, visitedqns = HashSet.empty,
+      isShadowing = F, importingPackages = HashSet.empty)
+  }
+
+  /** A new search for each frame of the chain: the state of the chain's scope objects, for a caller that asks the
+    * same scope more than once (allElements, getSingleElementIn). */
+  @pure def searchesFor(chain: ScopeChain): MSZ[Search] = {
+    var out = MSZ[Search]()
+    for (_ <- chain.frames.indices) {
+      out = out :+ newSearch
+    }
+    return out
+  }
+
+  /** getAllElements of the chain's frame i (Xtext's AbstractScope.getAllElements): the frame's elements, each under
+    * every name it can be resolved by (KerMLScope.getAllLocalElements), then those of its parent scope whose first
+    * segment does not resolve in the frame (KerMLScope.isShadowed); after the last frame, the global scope's
+    * (globalAllElements). Frame i's search is searches(i) (searchesFor): it serves the frame's listing and its
+    * shadowing checks, and stays for later lookups (getSingleElementIn), as one KerMLScope does.
+    * rootExcluded: root names the global scope provider's root filter leaves out (the pilot's Xpect tests leave out
+    * Base). What "XPECT scope" lists; resolution never asks for it. The parent's elements are computed before they
+    * are checked, where the pilot's lazy iterables interleave the two. */
+  def allElements(r: Resolver, chain: ScopeChain, i: Z, rootExcluded: ISZ[String], searches: MSZ[Search]): ISZ[(QName, Z)] = {
+    if (i == chain.frames.size) {
+      return if (chain.global) globalAllElements(r = r, k = chain.file, referenceType = referenceTypeOf(chain),
+        rootExcluded = rootExcluded) else ISZ()
+    }
+    val fr = chain.frames(i)
+    var out = allLocalElements(r, searches(i), fr)
+    for (e <- allElements(r = r, chain = chain, i = i + 1, rootExcluded = rootExcluded, searches = searches)) {
+      val first = Names.qname(ISZ(e._1.firstSegment))
+      if (resolveInScope(r = r, st = searches(i), fr = fr, targetqn = Some(first), findFirst = T).isEmpty) {
+        out = out :+ e
+      }
+    }
+    return out
+  }
+
+  /** KerMLScope.getAllLocalElements (resolveInScope(null, false)): every element of the frame with every name found
+    * for it. */
+  def allLocalElements(r: Resolver, st: Search, fr: ScopeFrame): ISZ[(QName, Z)] = {
+    st.targetqn = None()
+    st.findFirst = F
+    st.elements = HashSMap.empty
+    st.visitedqns = HashSet.empty
+    resolve(r, st, fr)
+    var out = ISZ[(QName, Z)]()
+    for (e <- st.elements.entries; x <- e._2) {
+      out = out :+ ((e._1, x))
+    }
+    return out
+  }
+
+  /** KerMLGlobalScope.getAllLocalElements: the one-segment names exported by the files other than file k (the
+    * default global scope), without the excluded roots; those of the reference's type (any, for a membership), then,
+    * for each that is a namespace, the elements of a scope for it alone (scopeFor) qualified by its name. */
+  def globalAllElements(r: Resolver, k: Z, referenceType: Z, rootExcluded: ISZ[String]): ISZ[(QName, Z)] = {
+    var roots = ISZ[(String, Z)]()
+    for (j <- r.md.files.indices if j != k; e <- r.exportsOf(j).entries if !ops.ISZOps(rootExcluded).contains(e._1);
+         x <- e._2) {
+      roots = roots :+ ((e._1, x))
+    }
+    var out = ISZ[(QName, Z)]()
+    for (root <- roots if referenceType == Cls.Membership || Derived.isA(r, root._2, referenceType)) {
+      out = out :+ ((Names.qname(ISZ(root._1)), root._2))
+    }
+    for (root <- roots if Derived.isA(r, root._2, Cls.Namespace)) {
+      // scopeFor: a new scope for the namespace on its own
+      val chain = ScopeChain(ISZ(rootFrame(root._2, referenceType)), F, -1)
+      for (e <- allElements(r = r, chain = chain, i = 0, rootExcluded = rootExcluded, searches = searchesFor(chain))) {
+        out = out :+ ((Names.qname(root._1 +: e._1.segments), e._2))
+      }
+    }
+    return out
   }
 
   @pure def referenceTypeOf(chain: ScopeChain): Z = {
