@@ -26,7 +26,7 @@ class TestFrontEnd_EnumWrappers extends TestFrontEnd {
         |  }
         |  part def St :> Struct {
         |    attribute :>> value : E;
-        |    part count : Base_Types::Integer_32;
+        |    part count : HAMR_Base_Types::Integer_32;
         |  }
         |  part def Pair :> Struct {
         |    part a : Data_E;

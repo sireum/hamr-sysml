@@ -18,7 +18,7 @@ package Thread_Invariants {
 
     part def t :> AADL::Thread {
         out port o : AADL::DataPort {
-            out :>> type : Base_Types::Boolean;
+            out :>> type : HAMR_Base_Types::Boolean;
         }
     }
 

@@ -11,7 +11,7 @@ package System_State {
 
         language "GUMBO" /*{
             state
-              counter : Base_Types::Integer_32;
+              counter : HAMR_Base_Types::Integer_32;
         }*/
     }
 
@@ -23,7 +23,7 @@ package System_State {
 
     part def t :> AADL::Thread {
         out port o : AADL::DataPort {
-            out :>> type : Base_Types::Boolean;
+            out :>> type : HAMR_Base_Types::Boolean;
         }
     }
 }

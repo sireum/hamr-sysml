@@ -19,14 +19,14 @@ package Keyword_As_Parameter {
 
     part def t :> AADL::Thread {
         out port o : AADL::DataPort {
-            out :>> type : Base_Types::Boolean;
+            out :>> type : HAMR_Base_Types::Boolean;
         }
     }
 
     part def t_impl :> t {
         language "GUMBO" /*{
             functions
-              def positive(out: Base_Types::Integer_32): Base_Types::Boolean :=
+              def positive(out: HAMR_Base_Types::Integer_32): HAMR_Base_Types::Boolean :=
                 out > 0 [i32];
         }*/
     }

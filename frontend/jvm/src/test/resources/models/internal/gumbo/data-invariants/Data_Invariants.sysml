@@ -4,7 +4,7 @@ package Data_Invariants {
     part def Temperature :> AADL::Data;
 
     part def Temperature_i :> Temperature {
-        part degrees : Base_Types::Float_64;
+        part degrees : HAMR_Base_Types::Float_64;
 
         language "GUMBO" /*{
               // data invariant

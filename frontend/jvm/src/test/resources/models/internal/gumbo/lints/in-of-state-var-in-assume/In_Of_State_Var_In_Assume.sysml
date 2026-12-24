@@ -19,14 +19,14 @@ package In_Of_State_Var_In_Assume {
 
     part def t :> AADL::Thread {
         out port o : AADL::DataPort {
-            out :>> type : Base_Types::Boolean;
+            out :>> type : HAMR_Base_Types::Boolean;
         }
     }
 
     part def t_impl :> t {
         language "GUMBO" /*{
             state
-              count: Base_Types::Integer_32;
+              count: HAMR_Base_Types::Integer_32;
 
             initialize
               modifies count;

@@ -43,7 +43,7 @@ package Composition_Send_Alias {
 
     part def t :> AADL::Thread {
         out port val : AADL::EventDataPort {
-            out :>> type : Base_Types::Integer_32;
+            out :>> type : HAMR_Base_Types::Integer_32;
         }
         out port tick : AADL::EventPort;
     }

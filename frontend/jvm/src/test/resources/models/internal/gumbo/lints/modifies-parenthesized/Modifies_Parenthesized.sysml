@@ -19,15 +19,15 @@ package Modifies_Parenthesized {
 
     part def t :> AADL::Thread {
         out port o : AADL::DataPort {
-            out :>> type : Base_Types::Boolean;
+            out :>> type : HAMR_Base_Types::Boolean;
         }
     }
 
     part def t_impl :> t {
         language "GUMBO" /*{
             state
-              count: Base_Types::Integer_32;
-              total: Base_Types::Integer_32;
+              count: HAMR_Base_Types::Integer_32;
+              total: HAMR_Base_Types::Integer_32;
 
             compute
               modifies (count, total);

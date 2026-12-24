@@ -38,25 +38,25 @@ class TestFrontEnd_HardwareSubcomponents extends TestFrontEnd {
         |    private import AADL::*;
         |
         |    part def Sensor :> Device {
-        |        port reading : DataPort { out :>> type : Base_Types::Integer_32; }
+        |        port reading : DataPort { out :>> type : HAMR_Base_Types::Integer_32; }
         |        out port tick : EventPort;
         |    }
         |
         |    part def Actuator :> Device {
-        |        port cmd : EventDataPort { in :>> type : Base_Types::Integer_32; }
+        |        port cmd : EventDataPort { in :>> type : HAMR_Base_Types::Integer_32; }
         |        in port tick : EventPort;
         |    }
         |
         |    part def Ctrl :> Thread {
-        |        port reading : DataPort { in :>> type : Base_Types::Integer_32; }
-        |        port cmd : EventDataPort { out :>> type : Base_Types::Integer_32; }
+        |        port reading : DataPort { in :>> type : HAMR_Base_Types::Integer_32; }
+        |        port cmd : EventDataPort { out :>> type : HAMR_Base_Types::Integer_32; }
         |    }
         |
         |    part def CtrlProc :> Process {
         |        part ctrl : Ctrl;
         |
-        |        port reading : DataPort { in :>> type : Base_Types::Integer_32; }
-        |        port cmd : EventDataPort { out :>> type : Base_Types::Integer_32; }
+        |        port reading : DataPort { in :>> type : HAMR_Base_Types::Integer_32; }
+        |        port cmd : EventDataPort { out :>> type : HAMR_Base_Types::Integer_32; }
         |
         |        connection readingIn : PortConnection
         |            connect reading to ctrl.reading;
