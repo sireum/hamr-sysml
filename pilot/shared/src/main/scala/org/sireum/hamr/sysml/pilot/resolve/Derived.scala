@@ -118,6 +118,22 @@ object Derived {
     return out
   }
 
+  /** ownedSpecializations, and whether the specific type of every owned specialization resolved (one that did not
+    * is left out, and may resolve when read again), each specific read once. */
+  def ownedSpecializationsChecked(r: Resolver, typ: Z): (ISZ[Z], B) = {
+    var out = ISZ[Z]()
+    var resolved = T
+    for (x <- ownedRelationshipsOf(r, typ, Cls.Specialization)) {
+      val s = specificOf(r, x)
+      if (s == typ) {
+        out = out :+ x
+      } else if (s < 0) {
+        resolved = F
+      }
+    }
+    return (out, resolved)
+  }
+
   /** Specialization.specific: stored (resolved), or, where a derived feature redefines it (a reference subsetting's
     * referencingFeature, a cross subsetting's crossingFeature), the owning feature (Subsetting_owningFeature). */
   def specificOf(r: Resolver, spec: Z): Z = {

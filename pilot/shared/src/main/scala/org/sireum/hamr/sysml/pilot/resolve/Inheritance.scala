@@ -199,20 +199,67 @@ object Inheritance {
     return out
   }
 
+  /** supertypesOf, and whether the specific type of every owned specialization of t resolved
+    * (Derived.ownedSpecializationsChecked), reading each reference as supertypesOf does. */
+  def supertypesChecked(r: Resolver, t: Z, excludeImplied: B): (ISZ[Z], B) = {
+    val (specs, specificsResolved) = Derived.ownedSpecializationsChecked(r, t)
+    var out: ISZ[Z] = for (s <- specs) yield r.refValue(s, Feat.Specialization_general)
+    if (!excludeImplied) {
+      out = out ++ Implied.implicitGeneralTypes(r, t)
+    }
+    return (out, specificsResolved)
+  }
+
   /** TypeUtil.getGeneralTypesOf: the supertypes, then a feature's last chaining feature (unless skip is one of its
-    * chainings). */
+    * chainings). With the implied ones and no skip, they are kept (r.generalTypes, with t's stamp) when every one
+    * resolved, the specific type of every owned specialization of t resolved when it was read for them
+    * (supertypesChecked: it is not read again, which could resolve one that failed, after the file changed while they
+    * were computed) and computing the implied ones would do nothing (Implied.isSettled), and read from there while
+    * t's stamp is the same: they depend on t's owned specializations and chainings and their references (a resolved
+    * reference stays resolved; one that failed may resolve when tried again, with no change to the stamp, hence
+    * nothing is kept while one has failed) and on t's implied state, a change to any of which changes the stamp. */
   def generalTypesOf(r: Resolver, t: Z, excludeImplied: B, skip: Z): ISZ[Z] = {
-    var out = supertypesOf(r, t, excludeImplied)
+    val keep = !excludeImplied && skip < 0
+    val stamp = r.md.stampOf(t)
+    if (keep) {
+      r.generalTypes.get(t) match {
+        case Some((s, gs)) =>
+          if (s == stamp) {
+            return gs
+          }
+        case _ =>
+      }
+    }
+    val (supertypes, specificsResolved) = supertypesChecked(r, t, excludeImplied)
+    var out = supertypes
+    var complete = specificsResolved
     if (Derived.isA(r, t, Cls.Feature)) {
       val chs = Derived.ownedFeatureChainings(r, t)
       if (chs.nonEmpty && !ops.ISZOps(chs).contains(skip)) {
         val last = r.refValue(chs(chs.size - 1), Feat.FeatureChaining_chainingFeature)
         if (last >= 0) {
           out = out :+ last
+        } else {
+          complete = F
         }
       }
     }
+    if (keep && complete && allResolved(out) && Implied.isSettled(r, t) && r.md.stampOf(t) == stamp) {
+      r.generalTypes.put(t, (stamp, out))
+    }
     return out
+  }
+
+  /** Whether no element of gs is -1 (one that did not resolve). */
+  @pure def allResolved(gs: ISZ[Z]): B = {
+    var i: Z = 0
+    while (i < gs.size) {
+      if (gs(i) < 0) {
+        return F
+      }
+      i = i + 1
+    }
+    return T
   }
 
   /** Type.supertypes(excludeImplied) (Type_supertypes: TypeUtil.getSupertypesOf); for a feature

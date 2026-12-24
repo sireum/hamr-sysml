@@ -146,8 +146,10 @@ object Implied {
     return r.implied.get(g).getOrElse(initial)
   }
 
+  /** Sets g's implied state: a change to g's stamp (Model.stamps), which what is computed from it is kept by. */
   def setState(r: Resolver, g: Z, s: ImpliedState): Unit = {
     r.implied.put(g, s)
+    r.md.touch(g)
   }
 
   // ---------------------------------------------------------------- library types
@@ -384,6 +386,19 @@ object Implied {
         case _ =>
       }
     }
+  }
+
+  /** Whether computeImplicitGeneralTypes(g) would do nothing (no change, nothing read that may resolve), and so
+    * would not until g's implied state changes: g's default general types computed, not an adapter whose
+    * computeImplicitGeneralTypes adds or computes something on every call, and, for a feature, its redefinitions
+    * computed (FeatureAdapter.addComputedRedefinitions then only reads values). */
+  def isSettled(r: Resolver, g: Z): B = {
+    val s = state(r, g)
+    return s.computed && !(Adapters.adapterIs(r, g, Cls.AcceptActionUsage) || Adapters.adapterIs(r, g, Cls.FlowEnd) ||
+      Adapters.adapterIs(r, g, Cls.SendActionUsage) || Adapters.adapterIs(r, g, Cls.TerminateActionUsage) ||
+      Adapters.adapterIs(r, g, Cls.TriggerInvocationExpression) || Adapters.adapterIs(r, g, Cls.OperatorExpression) ||
+      Adapters.adapterIs(r, g, Cls.SatisfyRequirementUsage) || Adapters.adapterIs(r, g, Cls.ConstraintUsage) ||
+      (Adapters.adapterIs(r, g, Cls.Feature) && s.computeRedefinitions))
   }
 
   /** TypeAdapter.computeImplicitGeneralTypes: once, unless the type is conjugated. */

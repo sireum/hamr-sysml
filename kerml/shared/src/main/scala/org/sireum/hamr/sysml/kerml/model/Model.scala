@@ -164,6 +164,7 @@ object Model {
       valueEdits = IdMap.create(total),
       refEdits = IdMap.create(total),
       childCache = DenseIdMap.create(total),
+      stamps = Buffer(MSZ.create(total, 0), total),
       changes = MSZ.create(allFiles.size, 0))
   }
 }
@@ -181,6 +182,11 @@ object Model {
   * the children read by feature (childrenOf) and lists computed from them (childDerived), until a child is
   * inserted. libValueEdited lists the elements of lib's files whose values were set or cleared (so that what was
   * computed from lib's files alone can be checked).
+  *
+  * stamps(g) counts the changes that what a caller computes from g, its children and their references, and keeps
+  * by g, depends on: a child inserted into g, g inserted into a parent, the references of g or of a child of g set
+  * (to anything), and what the caller says changed (touch). A value kept with g's stamp is current while the stamp
+  * is the same.
   *
   * changes(k) counts the changes to file k's contents: a child added to an element in the file, or a value or the
   * references of a feature of one set to something else. An element is in a file once it is contained in one of
@@ -208,6 +214,7 @@ object Model {
                     val valueEdits: IdMap[ISZ[(Z, Option[Value])]],
                     val refEdits: IdMap[ISZ[(Z, ISZ[Ref])]],
                     val childCache: DenseIdMap[ISZ[(Z, ISZ[Z])]],
+                    val stamps: Buffer[Z],
                     val changes: MSZ[Z]) {
 
   @pure def size: Z = {
@@ -503,6 +510,16 @@ object Model {
     return T
   }
 
+  /** g's stamp (stamps). */
+  @pure def stampOf(g: Z): Z = {
+    return stamps.data(g)
+  }
+
+  /** Counts a change to what is kept by g's stamp (stamps), which the caller made. */
+  def touch(g: Z): Unit = {
+    stamps.data(g) = stamps.data(g) + 1
+  }
+
   /** Counts a change to g (changes) if g is in a file. */
   def changed(g: Z): Unit = {
     if (isInFile(g)) {
@@ -539,11 +556,12 @@ object Model {
     newContainment.append(-1)
     newFile.append(k)
     edited.append(F)
+    stamps.append(0)
     return g
   }
 
   /** Adds a created element as a child of parent for a containment feature, at index position among parent's
-    * children for that feature (position = the number of them: last). */
+    * children for that feature (position = the number of them: last); a change to both stamps. */
   def insertChild(parent: Z, feature: Z, position: Z, child: Z): Unit = {
     if (child < loaded || newContainer.data(child - loaded) >= 0) {
       halt(s"element $child already has a container")
@@ -575,6 +593,8 @@ object Model {
     childEdits.put(parent, r)
     childCache.remove(parent)
     edited.data(parent) = T
+    touch(parent)
+    touch(child)
     changed(parent)
   }
 
@@ -623,7 +643,7 @@ object Model {
   }
 
   /** Sets g's references for a feature (Ref.Known with element numbers); a change (changes) unless they are the
-    * same. */
+    * same; a change to g's stamp and its container's (stamps) in any case. */
   def setRefs(g: Z, feature: Z, rs: ISZ[Ref]): Unit = {
     if (refsOf(g, feature) != rs) {
       changed(g)
@@ -634,5 +654,10 @@ object Model {
     }
     refEdits.put(g, old :+ ((feature, rs)))
     edited.data(g) = T
+    touch(g)
+    val c = containerOf(g)
+    if (c >= 0) {
+      touch(c)
+    }
   }
 }

@@ -77,7 +77,7 @@ object Resolver {
       scratch = IdSet.create(n),
       cycled = IdSet.create(refs), exports = MSZ.create(md.files.size, None()),
       effectiveNames = IdMap.create(n), effectiveShortNames = IdMap.create(n), indexLoaded = indexLoaded,
-      implied = DenseIdMap.create(n), qnIndex = None(), qnFrom = 0,
+      implied = DenseIdMap.create(n), generalTypes = DenseIdMap.create(n), qnIndex = None(), qnFrom = 0,
       exportedNames = HashMapBuilder.create(0), nonPrivateCache = IdMap.create(n), inheritedCache = IdMap.create(n),
       redefinedByTypeCache = IdMap.create(n), featureMembershipCache = IdMap.create(n), cycles = 0,
       transformed = IdSet.create(n), linkDepth = 0, resolving = IdSet.create(refs), typesCache = IdMap.create(n),
@@ -98,7 +98,9 @@ object Resolver {
   * libNamesValid; exportedNames, what names as written found there), and the features' effective names computed
   * from their naming features (FeatureAdapter's cache); the nesting of resolutions and, past Xtext's limit, the
   * references being resolved (LazyLinkingResource's cyclic linking detection), with the cyclic resolutions met; the
-  * adapters' caches and implied general types (and features' types and all redefined features), the features' implicit
+  * adapters' caches and implied general types (and features' types and all redefined features), the types' general
+  * types (generalTypes: Inheritance.generalTypesOf's, with the type's stamp in md when they were computed), the
+  * features' implicit
   * featuring types, the types' implicit binding connectors (bindings: member ones, then feature ones), the
   * transitions computing their link connectors, the elements' metaclass features (ElementAdapter.metaclassFeature),
   * the types computing their base types (TypeAdapter.isGetBaseTypes, inverted), what the evaluator could not do
@@ -123,6 +125,7 @@ object Resolver {
                        val effectiveShortNames: IdMap[String],
                        var indexLoaded: B,
                        val implied: DenseIdMap[ImpliedState],
+                       val generalTypes: DenseIdMap[(Z, ISZ[Z])],
                        var qnIndex: Option[HashMap[ISZ[String], Z]],
                        var qnFrom: Z,
                        val exportedNames: HashMapBuilder[String, Z],
