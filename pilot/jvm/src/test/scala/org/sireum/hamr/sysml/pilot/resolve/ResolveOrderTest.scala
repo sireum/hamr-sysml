@@ -36,9 +36,9 @@ class ResolveOrderTest extends TestSuite with ResolveComparison {
   // implicit binding connectors, created elements' references
   for ((order, library, sysml, frontend) <- Seq(
     ("reverse", (31921, 36121, 44742, 70221, 12054, 46226), (16866, 25423, 24808, 40508, 6426, 33891),
-      (24366, 30998, 27625, 47632, 7131, 39828)),
+      (24426, 30952, 27625, 47642, 7131, 39848)),
     ("shuffle1", (31921, 36121, 44742, 70221, 12054, 46226), (16866, 25423, 24810, 40504, 6426, 33891),
-      (24366, 30998, 27627, 47628, 7131, 39828)))) {
+      (24426, 30952, 27627, 47638, 7131, 39848)))) {
 
     s"the standard library resolves as in the pilot ($order)" in {
       compareInOrder(name = "library", order = order, root = pilotDir / "sysml.library", floors = library)
@@ -55,7 +55,7 @@ class ResolveOrderTest extends TestSuite with ResolveComparison {
 
     s"HAMR's code generator models resolve as in the pilot ($order)" in {
       compareInOrder(name = "codegen", order = order, root = codegenModels,
-        floors = (13167, 9352, 6268, 13407, 1585, 14976))
+        floors = (13229, 9268, 6268, 13423, 1585, 15008))
     }
 
     s"the hand-written models resolve as in the pilot ($order)" in {

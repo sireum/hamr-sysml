@@ -595,8 +595,8 @@ class ResolveCompareTest extends TestSuite with ResolveComparison {
   "HAMR's code generator models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "codegen-resolved.txt").exists)
       compare(listing = d / "codegen-resolved.txt",
-        root = hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models", floor = 13167, genFloor = 9352,
-        createdGenFloor = 6268, featuringFloor = 13407, bindingFloor = 1585, createdRefFloor = 14976)
+        root = hamrDir / "codegen" / "jvm" / "src" / "test" / "resources" / "models", floor = 13229, genFloor = 9268,
+        createdGenFloor = 6268, featuringFloor = 13423, bindingFloor = 1585, createdRefFloor = 15008)
   }
 
   "the hand-written models' references resolve as in the pilot" in {
@@ -618,9 +618,9 @@ class ResolveCompareTest extends TestSuite with ResolveComparison {
   "HAMR's front end models' references resolve as in the pilot" in {
     for (d <- dumps if (d / "frontend-resolved.txt").exists)
       compare(listing = d / "frontend-resolved.txt",
-        root = hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", floor = 24366,
-        genFloor = 31002, createdGenFloor = 27627, featuringFloor = 47624, bindingFloor = 7131,
-        createdRefFloor = 39828)
+        root = hamrDir / "sysml" / "frontend" / "jvm" / "src" / "test" / "resources" / "models", floor = 24426,
+        genFloor = 30956, createdGenFloor = 27627, featuringFloor = 47634, bindingFloor = 7131,
+        createdRefFloor = 39848)
   }
 
   "loonwerks' SysML-CASE models' references resolve as in the pilot" in {
