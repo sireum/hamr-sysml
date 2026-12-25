@@ -3,7 +3,7 @@ package Halt_Fn_Index {
     private import HAMR::*;
 
     part def Arr :> Array {
-        part :>> Base_Type : Base_Types::Integer_8;
+        part :>> Base_Type : HAMR_Base_Types::Integer_8;
         attribute :>> Dimensions = 4;
         attribute :>> Array_Size_Kind = Array_Size_Kinds::Fixed;
     }
@@ -11,11 +11,11 @@ package Halt_Fn_Index {
     part def t :> Thread {
         attribute :>> Dispatch_Protocol = Periodic;
         attribute :>> Period = 1[s];
-        port a: DataPort { in :>> type : Base_Types::Integer_8; }
+        port a: DataPort { in :>> type : HAMR_Base_Types::Integer_8; }
         port arr: DataPort { in :>> type : Arr; }
         language "GUMBO" /*{
             functions
-                def id8(x: Base_Types::Integer_8): Base_Types::Integer_8 := x;
+                def id8(x: HAMR_Base_Types::Integer_8): HAMR_Base_Types::Integer_8 := x;
             compute
                 assume fnIndex "a scalar function result, indexed":
                     id8(a)#(0) >= 0 [i8];

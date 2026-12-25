@@ -4,7 +4,7 @@ package Must_Send_Event {
     private import HAMR::*;
 
     part def Arr :> Array {
-        part :>> Base_Type : Base_Types::Integer_8;
+        part :>> Base_Type : HAMR_Base_Types::Integer_8;
         attribute :>> Dimensions = 4;
         attribute :>> Array_Size_Kind = Array_Size_Kinds::Fixed;
     }
@@ -13,7 +13,7 @@ package Must_Send_Event {
         attribute :>> Dispatch_Protocol = Sporadic;
         port arr: DataPort { in :>> type : Arr; }
         in port ev: EventPort;
-        port o: EventDataPort { out :>> type : Base_Types::Integer_8; }
+        port o: EventDataPort { out :>> type : HAMR_Base_Types::Integer_8; }
         language "GUMBO" /*{
             compute
                 guarantee sendEvent "an event port as MustSend's value":

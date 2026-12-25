@@ -6,7 +6,7 @@ package Chained_Indexing {
     private import HAMR::*;
 
     part def Row :> Array {
-        part :>> Base_Type : Base_Types::Integer_8;
+        part :>> Base_Type : HAMR_Base_Types::Integer_8;
         attribute :>> Dimensions = 3;
         attribute :>> Array_Size_Kind = Array_Size_Kinds::Fixed;
     }
@@ -32,18 +32,18 @@ package Chained_Indexing {
         attribute :>> Period = 1[s];
         port g: DataPort { in :>> type : Grid; }
         port c: DataPort { in :>> type : Cells; }
-        port o: EventDataPort { out :>> type : Base_Types::Integer_8; }
-        port a: DataPort { in :>> type : Base_Types::Integer_8; }
+        port o: EventDataPort { out :>> type : HAMR_Base_Types::Integer_8; }
+        port a: DataPort { in :>> type : HAMR_Base_Types::Integer_8; }
         port e: EventDataPort { in :>> type : Row; }
         language "GUMBO" /*{
             state
-                k: Base_Types::Integer_32;
+                k: HAMR_Base_Types::Integer_32;
             functions
                 def getRow(x: Row): Row := x;
                 def getCell(x: Cell_i): Cell_i := x;
-                def getCellK(x: Cell_i, y: Base_Types::Integer_8): Cell_i := x;
+                def getCellK(x: Cell_i, y: HAMR_Base_Types::Integer_8): Cell_i := x;
                 // a parameter named like the port g: the parameter's type (Row) applies
-                def byParam(g: Row): Base_Types::Boolean := g#(0) >= -128 [i8];
+                def byParam(g: Row): HAMR_Base_Types::Boolean := g#(0) >= -128 [i8];
             compute
                 modifies k;
                 assume chained "an array of arrays":

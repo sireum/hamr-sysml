@@ -4,8 +4,8 @@ package May_Send {
 
     part def t :> Thread {
         attribute :>> Dispatch_Protocol = Sporadic;
-        port i: EventDataPort { in :>> type : Base_Types::Integer_8; }
-        port o: EventDataPort { out :>> type : Base_Types::Integer_8; }
+        port i: EventDataPort { in :>> type : HAMR_Base_Types::Integer_8; }
+        port o: EventDataPort { out :>> type : HAMR_Base_Types::Integer_8; }
         language "GUMBO" /*{
             compute
                 guarantee maySend "MaySend":

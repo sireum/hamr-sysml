@@ -3,7 +3,7 @@ package May_Send_Invariant {
     private import HAMR::*;
 
     part def D_i :> Struct {
-        part f: Base_Types::Integer_8;
+        part f: HAMR_Base_Types::Integer_8;
         language "GUMBO" /*{
             invariants
                 inv dMay "MaySend in a datatype invariant":
@@ -14,7 +14,7 @@ package May_Send_Invariant {
     part def t :> Thread {
         attribute :>> Dispatch_Protocol = Sporadic;
         port i: EventDataPort { in :>> type : D_i; }
-        port o: EventDataPort { out :>> type : Base_Types::Integer_8; }
+        port o: EventDataPort { out :>> type : HAMR_Base_Types::Integer_8; }
         language "GUMBO" /*{
             compute
                 guarantee g0 "true":

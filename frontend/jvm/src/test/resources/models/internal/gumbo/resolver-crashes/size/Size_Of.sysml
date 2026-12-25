@@ -3,7 +3,7 @@ package Size_Of {
     private import HAMR::*;
 
     part def Arr :> Array {
-        part :>> Base_Type : Base_Types::Integer_8;
+        part :>> Base_Type : HAMR_Base_Types::Integer_8;
         attribute :>> Dimensions = 4;
         attribute :>> Array_Size_Kind = Array_Size_Kinds::Fixed;
     }
@@ -12,7 +12,7 @@ package Size_Of {
         attribute :>> Dispatch_Protocol = Periodic;
         attribute :>> Period = 1[s];
         port arr: DataPort { in :>> type : Arr; }
-        port nm: DataPort { in :>> type : Base_Types::String; }
+        port nm: DataPort { in :>> type : HAMR_Base_Types::String; }
         language "GUMBO" /*{
             compute
                 assume arrSize "the size of an array":
