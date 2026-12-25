@@ -3,6 +3,7 @@ package org.sireum.hamr.sysml
 import org.sireum.hamr.ir.{Aadl, JSON => irJSON}
 import org.sireum.hamr.ir.util.Util
 import org.sireum.hamr.sysml.FrontEnd.Input
+import org.sireum.hamr.sysml.integration.IntegrationConstraints.IntegrationConstraints
 import org.sireum.message.Reporter
 import org.sireum.test.TestSuite
 import org.sireum.{Either, _}
@@ -189,42 +190,7 @@ abstract class TestFrontEnd extends TestSuite {
           val integrationConstraints = FrontEnd.getIntegrationConstraints(modelElements, reporter)
 
           for (i <- integrationConstraints) {
-            var conns: ISZ[ST] = ISZ()
-            for (c <- i.connections.values) {
-              val refs: ISZ[ST] = for (r <- c.connectionReferences.entries) yield st"[${(r._1, ".")}, ${r._2}]"
-
-              val connCon: Option[ST] = (c.srcConstraint, c.dstConstraint) match {
-                case (Some(s), Some(d)) =>
-                  Some(
-                    st"""
-                        | $s __>:
-                        |   $d""")
-                case (None(), Some(d)) =>
-                  Some(
-                    st"""
-                        | <nil> __>:
-                        |   $d""")
-                case (Some(s), None()) =>
-                  Some(
-                    st"""
-                        | $s __>:
-                        |   <nil>""")
-                case _ => None()
-              }
-
-              conns = conns :+
-                st"""Connection Instance: ${(c.srcPort.path, ".")} -> ${(c.dstPort.path, ".")}
-                    |
-                    |  Connection References: ${(refs, " -> ")}
-                    |  $connCon
-                    |"""
-            }
-            val sysRoot = st"${(i.systemRootName, "::")}".render
-
-            val content =
-              st"""System Root: $sysRoot [${i.systemRootPos}]
-                  |
-                  |${(conns, "\n")}""".render
+            val (sysRoot, content) = TestFrontEnd.integrationText(i)
 
             val expectedConstraintPath = slangDir / s"integration_$sysRoot.txt"
 
@@ -262,4 +228,51 @@ abstract class TestFrontEnd extends TestSuite {
     }
   }
 
+}
+
+
+object TestFrontEnd {
+
+  /** The text an integration_<root>.txt file holds for a system root's integration constraints: its root and
+    * position, then each connection instance with its references and its source and destination constraints.
+    * Returns the root's name ("::"-separated) and the text. */
+  def integrationText(i: IntegrationConstraints): (String, String) = {
+    var conns: ISZ[ST] = ISZ()
+    for (c <- i.connections.values) {
+      val refs: ISZ[ST] = for (r <- c.connectionReferences.entries) yield st"[${(r._1, ".")}, ${r._2}]"
+
+      val connCon: Option[ST] = (c.srcConstraint, c.dstConstraint) match {
+        case (Some(s), Some(d)) =>
+          Some(
+            st"""
+                | $s __>:
+                |   $d""")
+        case (None(), Some(d)) =>
+          Some(
+            st"""
+                | <nil> __>:
+                |   $d""")
+        case (Some(s), None()) =>
+          Some(
+            st"""
+                | $s __>:
+                |   <nil>""")
+        case _ => None()
+      }
+
+      conns = conns :+
+        st"""Connection Instance: ${(c.srcPort.path, ".")} -> ${(c.dstPort.path, ".")}
+            |
+            |  Connection References: ${(refs, " -> ")}
+            |  $connCon
+            |"""
+    }
+    val sysRoot = st"${(i.systemRootName, "::")}".render
+
+    val content =
+      st"""System Root: $sysRoot [${i.systemRootPos}]
+          |
+          |${(conns, "\n")}""".render
+    return (sysRoot, content)
+  }
 }
