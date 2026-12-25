@@ -27,6 +27,7 @@ val air = "hamr-air"
 val air_shared = "hamr-air-shared"
 val frontend = "frontend"
 val stipe = "stipe"
+val adapter = "adapter"
 val hamr_codegen_shared = "hamr-codegen-shared"
 val library = "library"
 
@@ -112,7 +113,16 @@ val sysmlPilotSharedJvm = moduleSharedJvmPub(
   )
 )
 
+// The robust parsers' SysML adapter (hamr/codegen doc/RobustParsers-requirements.md, section 7.11): an index of the front end's
+// AST with exact spans, and the GUMBO annexes re-read by hamr-codegen-shared's GUMBO parser. Not published.
+val sysmlAdapter = moduleJvm(
+  id = s"$hamr-$sysml-$adapter",
+  baseDir = homeDir / adapter,
+  jvmDeps = ISZ(sysmlParserSharedJvm._2.id, hamr_codegen_shared),
+  jvmIvyDeps = ISZ()
+)
+
 val project = Project.empty + sysmlParserSharedJvm._1 + sysmlParserSharedJvm._2 + sysmlStipeShared + sysmlFrontend +
-  sysmlKermlSharedJvm._1 + sysmlKermlSharedJvm._2 + sysmlPilotSharedJvm._1 + sysmlPilotSharedJvm._2
+  sysmlKermlSharedJvm._1 + sysmlKermlSharedJvm._2 + sysmlPilotSharedJvm._1 + sysmlPilotSharedJvm._2 + sysmlAdapter
 
 projectCli(Os.cliArgs, project)
