@@ -1,9 +1,12 @@
 # SysML/KerML Resolver Design: Port the Pilot Implementation's Semantics
 
-**Status:** draft, 2026-12-24. Phase 0 is done, except one model fix (`GumboC`). Phase 1 is done: HAMR loads
+**Status:** draft, 2026-12-26. Phase 0 is done, except one model fix (`GumboC`). Phase 1 is done: HAMR loads
 KerML and SysML files as the pilot does before resolving, checked against the pilot (phase 1 plan). Phase 2 is
-done but for a lexer fix that is waiting to be released (phase 2 plan, "Phase 2 status"). The design was revised
-after Codex reviews. Decided so far:
+done, its lexer fix released in `hamr-sysml-parser` 4.20261225.b6b9667 (phase 2 plan, "Phase 2 status"). Phase 3
+has begun: the old front end's results are captured as the oracle the new one must reproduce, and the new front end
+(`hamr-sysml-air`) can be selected (`HAMR_SYSML_FRONTEND=new`); it loads, resolves and reports unresolved names as
+the pilot does, with the pilot's standard library embedded, but translates nothing to AIR yet. The design was
+revised after Codex reviews. Decided so far:
 
 - Base the resolver on the pilot implementation, and support KerML files.
 - Port the pilot's resolution code to Slang (option B), rather than calling its Java code.

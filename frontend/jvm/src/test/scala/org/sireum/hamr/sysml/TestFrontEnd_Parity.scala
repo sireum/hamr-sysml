@@ -13,9 +13,10 @@ import org.sireum.message.{Message, Reporter}
   *
   * Environment: HAMR_SYSML_PARITY_TARGETS names the manifest's targets.tsv; HAMR_SYSML_PARITY_ORACLE the oracle folder;
   * HAMR_SYSML_PARITY_MODE is `capture` (the old path, into an oracle folder that must not exist: a capture is never
-  * replaced) or `compare` (HAMR_SYSML_PARITY_IMPL selects the front end, `old` today and `new` from phase 3's step 3 on,
+  * replaced) or `compare` (HAMR_SYSML_PARITY_IMPL selects the front end, `old` or `new`,
   * into HAMR_SYSML_PARITY_OUT, a folder that must not exist and must not overlap the oracle). Without these, nothing
-  * runs.
+  * runs. Each target's results go to a folder named by its key (its kind and name); targets with the same key are
+  * refused.
   *
   * Inputs (TestFrontEnd's recipe): the AADL libraries (libDefs), then a folder's .sysml files (CRLF normalized), or an
   * embedded suite's model text with its URI; the store starting empty. Per target, after integration constraints (so
@@ -226,10 +227,11 @@ class TestFrontEnd_Parity extends TestFrontEnd {
 
   def rootOf(m: ModelUtil.ModelElements): Predef.String = st"${(m.model.components(0).identifier.name, "::")}".render.value
 
-  /** The old front end on inputs. `folder` is where the inputs' relative URIs start. */
-  def runOld(inputs: ISZ[Input], folder: Option[Os.Path]): Run = {
+  /** A front end (FrontEnd.run, of the kind given) on inputs. `folder` is where the inputs' relative URIs start. */
+  def runKind(kind: FrontEnd.Kind.Type, inputs: ISZ[Input], folder: Option[Os.Path]): Run = {
     val reporter = Reporter.create
-    val (_, modelElements, store) = FrontEnd.typeCheck(par = par, inputs = inputs, store = Map.empty, reporter = reporter)
+    val result = FrontEnd.run(kind = kind, par = par, inputs = inputs, store = Map.empty, reporter = reporter)
+    val (modelElements, store) = (result.models, result.store)
     val ics = FrontEnd.getIntegrationConstraints(modelElements, reporter)
     val snapshot = reporter.messages
     val roots = modelElements.elements.map(rootOf).toVector
@@ -256,9 +258,11 @@ class TestFrontEnd_Parity extends TestFrontEnd {
     Run(roots, air, meta, integration, snapshot.elements.toVector, reporter.hasError, storeEntries, reresolve)
   }
 
+  /** The front end HAMR_SYSML_PARITY_IMPL names (selected here, not by FrontEnd.selected). */
   def runImpl(inputs: ISZ[Input], folder: Option[Os.Path]): Run = impl match {
-    case "old" => runOld(inputs, folder)
-    case other => throw new IllegalStateException(s"front end '$other' is not available yet (phase 3, step 3 adds the new one)")
+    case "old" => runKind(FrontEnd.Kind.Old, inputs, folder)
+    case "new" => runKind(FrontEnd.Kind.New, inputs, folder)
+    case other => throw new IllegalStateException(s"no front end '$other' (old or new)")
   }
 
   // ---------------------------------------------------------------- targets
@@ -292,7 +296,7 @@ class TestFrontEnd_Parity extends TestFrontEnd {
     def emb(name: Predef.String, content: String, uri: Predef.String, expectError: Boolean, fragment: Predef.String): Target =
       Target("embedded", name, libDefs :+ Input(content = content, fileUri = Some(String(uri))), None(), Seq(), Seq(), "",
         scala.Some(expectError), fragment)
-    fromFile ++ Vector(
+    unique(fromFile ++ Vector(
       emb("hardware: hardwareModel", hw.hardwareModel, "file:///hardware-subcomponents.sysml", false, ""),
       emb("hardware: devicePortsModel(\"\")", hw.devicePortsModel(""), "file:///device-ports.sysml", false, ""),
       emb("hardware: devicePortsModel(backwards)", hw.devicePortsModel(backwards), "file:///device-ports-backwards.sysml", true,
@@ -300,7 +304,15 @@ class TestFrontEnd_Parity extends TestFrontEnd {
       emb("nested allocation: software.vm", na.model("software.vm"), "file:///nested-allocation.sysml", false, ""),
       emb("nested allocation: software.nope", na.model("software.nope"), "file:///nested-allocation.sysml", true,
         "'nope' in 'software.nope' is not a valid part usage"),
-      emb("enum wrappers: model", ew.model, "file:///enum-wrappers.sysml", false, ""))
+      emb("enum wrappers: model", ew.model, "file:///enum-wrappers.sysml", false, "")))
+  }
+
+  /** `all`, or an exception naming the keys that more than one target has: each target's results are written to and
+    * read from the folder named by its key, so two targets with one key would overwrite each other's results */
+  def unique(all: Vector[Target]): Vector[Target] = {
+    val dups = all.groupBy(key).filter(_._2.size > 1).keys.toVector.sorted
+    if (dups.nonEmpty) throw new IllegalStateException(s"targets with the same key (make their names unique): ${dups.mkString(", ")}")
+    all
   }
 
   def key(t: Target): Predef.String = (t.kind + "_" + t.name.replaceAll("^.*/resources/models/", "").replaceAll("^.*/microros/", "uros/"))
@@ -485,6 +497,13 @@ class TestFrontEnd_Parity extends TestFrontEnd {
     assert(noPos("{\"text\":\"a\\\"b\\nc\"}") == "{\"text\":\"a\\\"b\\nc\"}")
   }
 
+  "targets with the same key are refused, since their results would share a folder" in {
+    def lint(name: Predef.String): Target = Target("lint", name, ISZ(), None(), Seq(), Seq(), "", scala.Some(true), "")
+    assert(unique(Vector(lint("a b"), lint("a c"))).size == 2)
+    val e = scala.util.Try(unique(Vector(lint("a b"), lint("a c"), lint("a_b"))))
+    assert(e.isFailure && e.failed.get.getMessage.contains("lint_a_b"), e.toString)
+  }
+
   "store values render the same when equal: maps and sets in any order, sequences in order" in {
     val m1 = Map.empty[String, ISZ[Z]] + (String("a") ~> ISZ[Z](1, 2)) + (String("b") ~> ISZ[Z](3))
     val m2 = Map.empty[String, ISZ[Z]] + (String("b") ~> ISZ[Z](3)) + (String("a") ~> ISZ[Z](1, 2))
@@ -532,7 +551,7 @@ class TestFrontEnd_Parity extends TestFrontEnd {
           println(s"Capturing ${t.kind} ${t.name}")
           def rep(kind: Predef.String, name: Predef.String, outcome: Predef.String): Unit =
             report = report :+ Seq(t.kind, t.name, kind, name, outcome).mkString("\t")
-          val run = runOld(t.inputs, t.folder)
+          val run = runKind(FrontEnd.Kind.Old, t.inputs, t.folder)
           write(oracle / key(t), run)
           checkTarget(t, run, rep)
           checkBaselines(t, run, rep)

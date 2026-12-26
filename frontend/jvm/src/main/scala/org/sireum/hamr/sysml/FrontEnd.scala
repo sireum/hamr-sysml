@@ -10,6 +10,7 @@ import org.sireum.hamr.ir
 import org.sireum.hamr.ir.SysmlAst.TopUnit
 import org.sireum.hamr.ir.instantiation.ConnectionInstantiator
 import org.sireum.hamr.ir.{GclAssume, GclGuarantee, GclSpec}
+import org.sireum.hamr.sysml.air.NewFrontEnd
 import org.sireum.hamr.sysml.instantiation.Instantiate
 import org.sireum.hamr.sysml.integration.IntegrationConstraints.{IntegrationConnection, IntegrationConstraints}
 import org.sireum.hamr.sysml.library.Sysmlv2Library
@@ -24,6 +25,117 @@ import org.sireum.message.{Message, Position, Reporter}
 
 object FrontEnd {
 
+  /** How a front end's run ended: Ok (no error); InputError (nothing could be checked: the library or an input did not
+    * load, or the front end failed; the CLI exits with 1); ModelError (checked, with errors; `tipe` and `logika` exit
+    * with -1). */
+  @enum object Status {
+    "Ok"
+    "InputError"
+    "ModelError"
+  }
+
+  /** Which front end: Old (stipe, Instantiate) or New (the SysML v2 pilot port, hamr-sysml-air). */
+  @enum object Kind {
+    "Old"
+    "New"
+  }
+
+  /** A front end's own state beside its models. */
+  @datatype trait Impl
+
+  /** The old front end's type hierarchy, if it got that far (only its tests read it). */
+  @datatype class OldImpl(val typeHierarchy: Option[TypeHierarchy]) extends Impl
+
+  /** The new front end's state (none yet: its resolver state comes with phase 3's step 11). */
+  @datatype class NewImpl() extends Impl
+
+  /** A front end's result: its status, the models (each root's, post-processed: connections instantiated, resolved
+    * by ModelUtil), the store, and its own state. */
+  @datatype class Result(val status: Status.Type,
+                         val models: ISZ[ModelUtil.ModelElements],
+                         val store: Store,
+                         val impl: Impl)
+
+  /** The environment variable that selects the front end (`old` or `new`; the old one when unset), until the CLI
+    * option of phase 3's step 10. */
+  val selectionVariable: String = "HAMR_SYSML_FRONTEND"
+
+  /** The front end the environment selects: selectedFrom(the value of selectionVariable). */
+  def selected(reporter: Reporter): Option[Kind.Type] = {
+    return selectedFrom(Os.env(selectionVariable), reporter)
+  }
+
+  /** The front end a value of selectionVariable selects: Old when unset; None, with an error, for anything but `old`
+    * or `new`; the new one is announced (an info message). */
+  def selectedFrom(valueOpt: Option[String], reporter: Reporter): Option[Kind.Type] = {
+    valueOpt match {
+      case Some(v) =>
+        if (v == "old") {
+          return Some(Kind.Old)
+        } else if (v == "new") {
+          reporter.info(None(), toolName, st"Using the new SysML v2 front end ($selectionVariable=new)".render)
+          return Some(Kind.New)
+        } else {
+          reporter.error(None(), toolName, st"$selectionVariable must be old or new, not '$v'".render)
+          return None()
+        }
+      case _ => return Some(Kind.Old)
+    }
+  }
+
+  /** Runs the front end of the kind given on the inputs (par: the cores to use, the processors' count if not
+    * positive). Old: typeCheck, its status as the CLI has always decided it (no type hierarchy: InputError; errors:
+    * ModelError). New: NewFrontEnd (inputs without a URI named file:///input<i>.sysml), then the same
+    * post-processing as the old path (postProcess). */
+  def run(kind: Kind.Type, par: Z, inputs: ISZ[Input], store: Store, reporter: Reporter): Result = {
+    kind match {
+      case Kind.Old =>
+        val (thOpt, models, s) = typeCheck(par, inputs, store, reporter)
+        val status: Status.Type = if (thOpt.isEmpty) Status.InputError else if (reporter.hasError) Status.ModelError else Status.Ok
+        return Result(status = status, models = models, store = s, impl = OldImpl(thOpt))
+      case Kind.New =>
+        val cores: Z = if (par > 0) par else Os.numOfProcessors
+        val r = NewFrontEnd.run(for (i <- inputs.indices) yield
+          NewFrontEnd.Input(uri = inputs(i).fileUri.getOrElse(st"file:///input$i.sysml".render), content = inputs(i).content),
+          cores, reporter)
+        if (r.status == NewFrontEnd.Status.InputError) {
+          return Result(status = Status.InputError, models = ISZ(), store = store, impl = NewImpl())
+        }
+        val (models, s) = postProcess(r.models, store, reporter)
+        return Result(status = if (reporter.hasError) Status.ModelError else Status.Ok, models = models, store = s,
+          impl = NewImpl())
+    }
+  }
+
+  /** Each root's AIR, connections instantiated (ConnectionInstantiator) and resolved (ModelUtil.resolve, with
+    * baseOptions), threading the store through; at the first error, no models and the store as it then is. */
+  def postProcess(models: ISZ[(ir.Aadl, Option[Position])], store: Store, reporter: Reporter): (ISZ[ModelUtil.ModelElements], Store) = {
+    var localStore = store
+    var imodels: ISZ[ModelUtil.ModelElements] = ISZ()
+    for (model <- models) {
+      val connModel = ConnectionInstantiator.instantiateConnections(model._1, reporter)
+
+      if (reporter.hasError) {
+        return (ISZ(), localStore)
+      }
+
+      val r = ModelUtil.resolve(connModel, model._2, "model", baseOptions, localStore, reporter)
+
+      if (reporter.hasError) {
+        return (ISZ(), localStore)
+      }
+
+      r match {
+        case (Some(modelElements), s) =>
+          imodels = imodels :+ modelElements
+          localStore = s
+        case _ =>
+      }
+    }
+    return (imodels, localStore)
+  }
+
+  /** The old front end (stipe and Instantiate); its models post-processed (postProcess). */
   def typeCheck(par: Z, inputs: ISZ[Input], store: Store, reporter: Reporter): (Option[TypeHierarchy], ISZ[ModelUtil.ModelElements], Store) = {
     var localStore = store
 
@@ -67,29 +179,8 @@ object FrontEnd {
 
     iopts match {
       case Some((th2, models)) =>
-        var imodels: ISZ[ModelUtil.ModelElements] = ISZ()
-        for (model <- models) {
-          val connModel = ConnectionInstantiator.instantiateConnections(model._1, reporter)
-
-          if (reporter.hasError) {
-            return (Some(th2), ISZ(), localStore)
-          }
-
-          val r = ModelUtil.resolve(connModel, model._2, "model", baseOptions, localStore, reporter)
-
-          if (reporter.hasError) {
-            return (Some(th2), ISZ(), localStore)
-          }
-
-          r match {
-            case (Some(modelElements), s) =>
-              imodels = imodels :+ modelElements
-              localStore = s
-            case _ =>
-          }
-        }
-
-        return (Some(th2), imodels, localStore)
+        val (imodels, s) = postProcess(models, localStore, reporter)
+        return (Some(th2), imodels, s)
       case _ =>
         return (Some(th), ISZ(), localStore)
     }

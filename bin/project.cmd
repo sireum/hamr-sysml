@@ -64,7 +64,8 @@ val sysmlStipeShared = moduleSharedPub(
 val sysmlFrontend = moduleJvmPub(
   id = s"$hamr-$sysml-$frontend",
   baseDir = homeDir / frontend,
-  jvmDeps = ISZ(sysmlParserSharedJvm._2.id, sysmlStipeShared.id, hamr_codegen_shared),
+  // hamr-sysml-air: the new front end, which FrontEnd selects (defined below)
+  jvmDeps = ISZ(sysmlParserSharedJvm._2.id, sysmlStipeShared.id, hamr_codegen_shared, s"$hamr-$sysml-air"),
   jvmIvyDeps = ISZ(),
   pubOpt = pub(
     desc = "Sireum HAMR SysML Frontend",
@@ -113,6 +114,25 @@ val sysmlPilotSharedJvm = moduleSharedJvmPub(
   )
 )
 
+// The new front end (doc/SysmlResolver-design.md, D0 and D5; phase 3): the pilot port's results translated to AIR, with
+// the diagnostics bridge and the entry point HAMR's FrontEnd selects. BSD-2; nothing here is ported from the pilot.
+val airModule = "air"
+
+val sysmlAirSharedJvm = moduleSharedJvmPub(
+  baseId = s"$hamr-$sysml-$airModule",
+  baseDir = homeDir / airModule,
+  sharedDeps = ISZ(sysmlPilotSharedJvm._1.id, air_shared),
+  sharedIvyDeps = ISZ(),
+  jvmDeps = ISZ(sysmlPilotSharedJvm._2.id, air),
+  jvmIvyDeps = ISZ(),
+  pubOpt = pub(
+    desc = "Sireum HAMR KerML/SysML Front End: translation to AIR",
+    url = "github.com/sireum/hamr-sysml",
+    licenses = bsd2,
+    devs = ISZ(jasonBelt)
+  )
+)
+
 // The robust parsers' SysML adapter (hamr/codegen doc/RobustParsers-requirements.md, section 7.11): an index of the front end's
 // AST with exact spans, and the GUMBO annexes re-read by hamr-codegen-shared's GUMBO parser. Not published.
 val sysmlAdapter = moduleJvm(
@@ -123,6 +143,7 @@ val sysmlAdapter = moduleJvm(
 )
 
 val project = Project.empty + sysmlParserSharedJvm._1 + sysmlParserSharedJvm._2 + sysmlStipeShared + sysmlFrontend +
-  sysmlKermlSharedJvm._1 + sysmlKermlSharedJvm._2 + sysmlPilotSharedJvm._1 + sysmlPilotSharedJvm._2 + sysmlAdapter
+  sysmlKermlSharedJvm._1 + sysmlKermlSharedJvm._2 + sysmlPilotSharedJvm._1 + sysmlPilotSharedJvm._2 +
+  sysmlAirSharedJvm._1 + sysmlAirSharedJvm._2 + sysmlAdapter
 
 projectCli(Os.cliArgs, project)
