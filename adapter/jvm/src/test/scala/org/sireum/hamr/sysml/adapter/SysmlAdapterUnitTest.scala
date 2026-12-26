@@ -391,11 +391,14 @@ class SysmlAdapterUnitTest extends TestSuite {
     }
     assert(kinds("/*{ x }*/") == Seq("AnnexOpen:/*{", "Name:x", "AnnexClose:}*/"))
     assert(kinds("/* c */ a") == Seq("RegularComment:/* c */", "Name:a"))
-    // `/**/` is no comment: '/*' ~'{' needs a character before '*/'
-    assert(kinds("/**/") == Seq("Punct:/", "Punct:**", "Punct:/"))
+    // `/**/` is a comment (hamr-sysml-parser b6b9667), ending at the first `*/`
+    assert(kinds("/**/ a /* b */ */") == Seq("RegularComment:/**/", "Name:a", "RegularComment:/* b */", "Punct:*", "Punct:/"))
     assert(kinds("a //* n */ b // c\nd") == Seq("Name:a", "Name:b", "Name:d"))
-    // `//` right before a newline takes the next line too
-    assert(kinds("a //\nb\nc") == Seq("Name:a", "Name:c"))
+    // `//` right before a line break takes that line break only (hamr-sysml-parser 4b7e221), and `//` may end the file
+    assert(kinds("a //\nb\r\n//\r\nc //") == Seq("Name:a", "Name:b", "Name:c"))
+    // an unterminated `//*` is the note `//`, then `*` and the rest; no error
+    val un = SysmlLexer.lex(SourceText.create(None(), String("a //* b")))
+    assert(kinds("a //* b") == Seq("Name:a", "Punct:*", "Name:b") && un.errors.isEmpty && un.hidden == Z(1))
     assert(kinds("1e5 1e x") == Seq("Number:1e5", "Number:1", "Name:e", "Name:x"))
     assert(kinds("a::>b :>> c @spec d ..e") == Seq("Name:a", "Punct:::>", "Name:b", "Punct::>>", "Name:c", "Punct:@spec", "Name:d", "Punct:..", "Name:e"))
     assert(kinds("'->:'(x) \"s\\\"t\"") == Seq("Unrestricted:'->:'", "Punct:(", "Name:x", "Punct:)", "Str:\"s\\\"t\""))
@@ -429,10 +432,11 @@ class SysmlAdapterUnitTest extends TestSuite {
   }
 
   "the SysML dialect's names and notes, quoted qualified names, annexes in aliases (Codex p5b #3, #4, #5)" in {
-    // `//` right before a line feed takes the next line: the front end never sees `hidden`, nor does the re-scan
-    val ix = build("package P {\n  part def T {\n    language \"GUMBO\" /*{\n      state\n        __s: Base_Types::Integer_32;\n      compute //\n        guarantee hidden: __s > 0 [i32];\n        guarantee live: __s >= 0 [i32];\n    }*/\n  }\n}\n")
+    // `//` right before a line feed takes that line feed only (hamr-sysml-parser 4b7e221): the front end and the re-scan
+    // both see the clause on the next line, `shown`
+    val ix = build("package P {\n  part def T {\n    language \"GUMBO\" /*{\n      state\n        __s: Base_Types::Integer_32;\n      compute //\n        guarantee shown: __s > 0 [i32];\n        guarantee live: __s >= 0 [i32];\n    }*/\n  }\n}\n")
     val t = one(ix.definition(String("P::T")))
-    assert(ix.gumboClause(t.id, String("hidden")).isEmpty && ix.gumboClause(t.id, String("live")).size == 1)
+    assert(ix.gumboClause(t.id, String("shown")).size == 1 && ix.gumboClause(t.id, String("live")).size == 1)
     // `__s`: one name (SysML's RULE_ID allows `_` anywhere)
     assert(one(ix.gumboClause(t.id, String("__s"))).kind == GumboClauseKind.StateVar)
     // an unrestricted name may span lines (by the GUMBO parser alone)

@@ -25,7 +25,7 @@ import org.sireum.hamr.codegen.common.parsers.{SourceText, Span}
 
 // The default-channel tokens of a SysML file, in source order (`starts` ascending; whitespace and the hidden `//` and
 // `//* … */` notes are skipped and counted in `hidden`), and the lexical errors: a character no token can start with,
-// an unterminated string, unrestricted name, or note.
+// or an unterminated string or unrestricted name.
 @datatype class SysmlTokens(val kinds: ISZ[SysmlTokenKind.Type],
                             val starts: ISZ[Z],
                             val ends: ISZ[Z],
@@ -73,16 +73,17 @@ import org.sireum.hamr.codegen.common.parsers.{SourceText, Span}
   @strictpure def span(k: Z): Span = Span(starts(k), ends(k) - starts(k))
 }
 
-// A minimal lexer of SysML v2 as hamr/sysml's ANTLR grammar defines it (`SysMLv2.g4` of hamr-sysml-parser at
-// `6320233`, the version `versions.properties` pins): used only to find where tokens end, since the front end's
-// positions end at the start of a rule's last token (`RobustParsers-requirements.md` §7.11), and to find the GUMBO
-// annex delimiters, which the front end keeps no position for. It follows the grammar's lexer rules, ANTLR's longest
-// match included: `/*` followed by `{` is the annex opening `/*{`, never a comment (`RULE_REGULAR_COMMENT: '/*' ~'{'
-// .*? '*/'`, so `/**/` is not one either); `//*` starts a note running to the next `*/`; `//` followed by any other
-// character starts a note to the end of the line, that character included (a newline too, so `//` at the end of a
-// line takes the next line with it); escapes in strings and unrestricted names are `\b \t \n \f \r \" \' \\`;
-// `1e5` is one number. Where no rule matches, ANTLR reports an error and skips one character, and so does this
-// lexer. Offsets are code points, as ANTLR's are (`CharStreams.fromReader`). Linear; never halts.
+// A minimal lexer of SysML v2 as hamr/sysml's ANTLR grammar defines it (`SysMLv2.g4` of hamr-sysml-parser at `b6b9667`,
+// the version `versions.properties` pins, 4.20261225.b6b9667): used only to find where tokens end, since the front
+// end's positions end at the start of a rule's last token (`RobustParsers-requirements.md` §7.11), and to find the
+// GUMBO annex delimiters, which the front end keeps no position for. It follows the grammar's lexer rules, ANTLR's
+// longest match included: `/*` followed by `{` is the annex opening `/*{`, never a comment; any other `/*` is a comment
+// to the first `*/` after it (`RULE_REGULAR_COMMENT`; `/**/` is one); `//*` starts a note running to the next `*/`; any
+// other `//` starts a note running to the end of the line and taking the line break (`\r\n` or `\n`), so `//` at the
+// end of a line takes no more than that line (an unterminated `//*` is the note `//`); escapes in strings and
+// unrestricted names are `\b \t \n \f \r \" \' \\`; `1e5` is one number. Where no rule matches, ANTLR reports an error
+// and skips one character, and so does this lexer. Offsets are code points, as ANTLR's are (`CharStreams.fromReader`).
+// Linear; never halts.
 object SysmlLexer {
 
   /** the grammar's punctuation and operator literals that are not words, longest first */
@@ -180,20 +181,20 @@ object SysmlLexer {
       val c = cis(i)
       if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
         i = i + 1
-      } else if (c == '/' && i + 1 < n && cis(i + 1) == '/' && i + 2 < n) {
+      } else if (c == '/' && i + 1 < n && cis(i + 1) == '/') {
         hidden = hidden + 1
-        if (cis(i + 2) == '*') {
-          val e = findCommentEnd(cis, i + 3)
-          if (e < 0) {
-            errors = errors :+ ((Span(i, n - i), "Unterminated '//*' note"))
-            i = n
-          } else {
-            i = e + 2
-          }
+        val e: Z = if (i + 2 < n && cis(i + 2) == '*') findCommentEnd(cis, i + 3) else -1
+        if (e >= 0) {
+          // `RULE_ML_NOTE: '//*' .*? '*/'`
+          i = e + 2
         } else {
-          var j = i + 3
-          while (j < n && cis(j) != '\n' && cis(j) != '\r') {
-            j = j + 1
+          // `RULE_SL_NOTE: '//' (~('\n' | '\r' | '*') ~('\n' | '\r')*)? ('\r'? '\n')?`: the rest of the line, unless it
+          // starts with `*` (an unterminated `//*` is the note `//`, then `*` …), and the line break
+          var j = i + 2
+          if (j < n && cis(j) != '*') {
+            while (j < n && cis(j) != '\n' && cis(j) != '\r') {
+              j = j + 1
+            }
           }
           if (j + 1 < n && cis(j) == '\r' && cis(j + 1) == '\n') {
             j = j + 2
@@ -204,8 +205,8 @@ object SysmlLexer {
         }
       } else if (c == '/' && i + 2 < n && cis(i + 1) == '*' && cis(i + 2) == '{') {
         tok(SysmlTokenKind.AnnexOpen, i + 3)
-      } else if (c == '/' && i + 2 < n && cis(i + 1) == '*' && findCommentEnd(cis, i + 3) >= 0) {
-        tok(SysmlTokenKind.RegularComment, findCommentEnd(cis, i + 3) + 2)
+      } else if (c == '/' && i + 2 < n && cis(i + 1) == '*' && findCommentEnd(cis, i + 2) >= 0) {
+        tok(SysmlTokenKind.RegularComment, findCommentEnd(cis, i + 2) + 2)
       } else if (c == '}' && i + 2 < n && cis(i + 1) == '*' && cis(i + 2) == '/') {
         tok(SysmlTokenKind.AnnexClose, i + 3)
       } else if (c == '"' || c == '\'') {
