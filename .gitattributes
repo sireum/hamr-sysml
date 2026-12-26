@@ -6,3 +6,5 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
+# the pilot release's standard library, embedded as it is (some of its files have CRLF line breaks)
+pilot/jvm/src/main/library/sysml.library/** -text
