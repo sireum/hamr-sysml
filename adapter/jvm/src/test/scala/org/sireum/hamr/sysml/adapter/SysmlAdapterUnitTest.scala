@@ -413,12 +413,12 @@ class SysmlAdapterUnitTest extends TestSuite {
     def gumbo(body: Predef.String): Predef.String = s"package P { part def T { language \"GUMBO\" /*{$body}*/ } }"
     // an empty subclause: the front end throws in `toPosOpt`
     rejected(gumbo(" "), "empty GUMBO subclause")
-    // a back-tick: the front end's lexer drops it and only prints an error; the adapter's front end reports it
+    // a back-tick: the front end's lexer drops it and reports an error (since hamr-sysml 41d3875), and the adapter rejects
     val tick = gumbo(" integration assume a: x > 0 [i32] ` ; ")
     rejected(tick, "lexer error")
     val plain = Reporter.create
-    assert(SysMLParser.parseH(None(), String(tick), T, plain).nonEmpty && !plain.hasError,
-      "the default front end still drops lexer errors (the adapter's opt-in path changes nothing else)")
+    assert(SysMLParser.parseH(None(), String(tick), T, plain).isEmpty && plain.hasError,
+      "the front end itself reports the lexer error")
     rejected(gumbo(" integration /* c */ assume a: x > 0 [i32]; "), "a block comment in an annex")
     rejected(gumbo(" integration //* never closed assume a: x > 0 [i32]; "), "an unterminated note swallowing '}*/'")
     rejected("package P { part def T { rep r language \"GUMBO\" /*{ integration assume a: x; }*/ } }", "'rep' on a GUMBO annex")

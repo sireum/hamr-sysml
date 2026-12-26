@@ -9,7 +9,7 @@ import org.sireum.message.Reporter
 /** hamr/sysml's front end (`SysMLParser`), guarded (`RobustParsers-requirements.md` §7.11, acceptance). */
 @ext object SysmlFrontEnd {
   /** The front end's AST of `content`, and its messages. Accepted (`Some`) only if it reports no error: run with a fresh
-    * reporter, the lexer's errors reported (it otherwise prints them and drops the character), the AST builder's errors
+    * reporter, the lexer's errors reported (the front end reports them since hamr-sysml 41d3875), the AST builder's errors
     * counted although it returns a tree, and a halt, an exception, or a stack overflow turned into an error. */
   def parse(uriOpt: Option[String], content: String): (Option[SysmlAst.TopUnit], ISZ[message.Message]) = $
 }

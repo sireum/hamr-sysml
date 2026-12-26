@@ -76,7 +76,7 @@ import org.sireum.message.{Position, Reporter}
   * walk met), `nodesWithoutPosition` (those with no position, not indexed), `others` (comments, documentation,
   * textual representations, imports, aliases, and metadata placeholders: met, not indexed). `anomalies` lists each
   * front-end position that did not normalize (by offset), the declaration then `uncertain`. `lexErrors` counts this
-  * adapter's own lexical errors (none in a file the front end accepts when its lexer errors are reported);
+  * adapter's own lexical errors (none in a file the front end accepts: it reports its lexer's errors);
   * `gumboErrors` the GUMBO re-scan's. */
 @datatype class SysmlIndex(val source: SourceText,
                            val tokens: SysmlTokens,
