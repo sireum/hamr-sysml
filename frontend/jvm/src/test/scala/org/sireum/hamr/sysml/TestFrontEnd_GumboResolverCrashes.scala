@@ -8,23 +8,34 @@ import org.sireum.message.Reporter
 // error.
 class TestFrontEnd_GumboResolverCrashes extends TestFrontEnd {
 
-  /** the reporter, and each compute assume's resolved expression by its id */
-  def resolveH(name: String): (Reporter, Map[String, String]) = {
+  /** the reporter, each compute assume's resolved expression by its id, and each composition property's resolved
+    * binding expressions (joined by " ; ") by the property's id */
+  def resolveHP(name: String): (Reporter, Map[String, String], Map[String, String]) = {
     val root = w_internal_models / "gumbo" / "resolver-crashes" / name
     assert(root.exists, root.value)
     val inputs = libDefs ++ (for (f <- getSysmlFiles(root, F)) yield toInput(f))
     val reporter = Reporter.create
     val (_, modelElements, _) = FrontEnd.typeCheck(par = par, inputs = inputs, store = Map.empty, reporter = reporter)
     var assumes = Map.empty[String, String]
+    var properties = Map.empty[String, String]
     for (m <- modelElements; infos <- m.symbolTable.annexClauseInfos.values; info <- infos) {
       info match {
         case g: GclAnnexClauseInfo =>
           for (c <- g.annex.compute.toIS; a <- c.assumes) {
             assumes = assumes + a.id ~> a.exp.prettyST.render
           }
+          for (c <- g.annex.compositions; p <- c.properties) {
+            properties = properties + p.id ~> st"${(for (b <- p.bindings) yield b.exp.prettyST.render, " ; ")}".render
+          }
         case _ =>
       }
     }
+    return (reporter, assumes, properties)
+  }
+
+  /** the reporter, and each compute assume's resolved expression by its id */
+  def resolveH(name: String): (Reporter, Map[String, String]) = {
+    val (reporter, assumes, _) = resolveHP(name)
     return (reporter, assumes)
   }
 
@@ -139,5 +150,35 @@ class TestFrontEnd_GumboResolverCrashes extends TestFrontEnd {
     assert(!r.hasError, errors(r).string)
     assert(assumes.get("widen").map(e => ops.StringOps(e).contains("conversions.S8.toS16(api.v)")).getOrElse(F), assumes.string)
     assert(assumes.get("binder").map(e => ops.StringOps(e).contains("conversions.Z.toS32(j + 1)")).getOrElse(F), assumes.string)
+  }
+
+  "conversions in composition properties, without arrays: aliases of ports, of a state variable and of event data ports, two systems" in {
+    val (r, _, props) = resolveHP("composition-conversion")
+    // no "'toS16' is not a member of type 'S8'": the resolver knows each alias's type
+    assert(!r.hasError, errors(r).string)
+    def has(id: String, part: String): Unit =
+      assert(props.get(id).map(e => ops.StringOps(e).contains(part)).getOrElse(F), s"$id: $part is not in ${props.get(id)}")
+    def hasNot(id: String, part: String): Unit =
+      assert(props.get(id).map(e => !ops.StringOps(e).contains(part)).getOrElse(F), s"$id: $part is in ${props.get(id)}")
+    // each system's `a` has its own type
+    has("TopWiden", "conversions.S8.toS16(a)")
+    has("SubWiden", "conversions.S16.toS32(a)")
+    has("StVar", "conversions.S8.toS32(k)")
+    // the event data port alias is unwrapped inside the conversion
+    has("EvIn", "conversions.S16.toS32(e_in.get)")
+    has("EvOut", "e_out.get == conversions.S8.toS16(a)")
+    has("Binder", "conversions.Z.toS8(j + 1)")
+    has("SysFn", "conversions.S8.toS32(")
+    has("Reuse", "conversions.S8.toS64(a)")
+    // a quantified variable spelled like an event data port alias stays the variable
+    has("Shadow", "conversions.Z.toS8(e_in + 1)")
+    hasNot("Shadow", "e_in.get")
+  }
+
+  "a composition alias named like a function of its system is a positioned error" in {
+    val r = resolve("composition-alias-clash")
+    val errs = for (m <- r.messages if m.isError) yield m
+    assert(errs.elements.exists(m => ops.StringOps(m.text).contains("Alias 'level' in composition 'nominal' has the name of another declaration of system") &&
+      m.posOpt.nonEmpty), errors(r).string)
   }
 }
