@@ -132,4 +132,12 @@ class TestFrontEnd_GumboResolverCrashes extends TestFrontEnd {
     assert(assumes.get("fieldNotPort").map(e => ops.StringOps(e).startsWith("api.r.vals(")).getOrElse(F), assumes.string)
     assert(assumes.get("fieldNotPort").map(e => ops.StringOps(e).contains("== api.vals(")).getOrElse(F), assumes.string)
   }
+
+  "conversions in a model without arrays: a library body (also resolved in System_Instance) and a thread's assumes" in {
+    val (r, assumes) = resolveH("conversion-noarray")
+    // no "'toS32' is not a member of type 'Z'": the library resolves in every root, the thread's assumes in top_impl
+    assert(!r.hasError, errors(r).string)
+    assert(assumes.get("widen").map(e => ops.StringOps(e).contains("conversions.S8.toS16(api.v)")).getOrElse(F), assumes.string)
+    assert(assumes.get("binder").map(e => ops.StringOps(e).contains("conversions.Z.toS32(j + 1)")).getOrElse(F), assumes.string)
+  }
 }
