@@ -63,7 +63,28 @@ class TestFrontEnd_GumboLints extends TestFrontEnd {
   }
 
   "composition-cross-inconsistent" in {
-    expectError("composition-cross-inconsistent", "an alias reused across compositions must refer to the same element")
+    // the whole message, so the paths must render as the composition writes them (relative to the system)
+    expectError("composition-cross-inconsistent",
+      "Alias 'oi' in composition 'B' refers to p2.t, but composition 'A' binds it to p1.t; an alias reused across compositions must refer to the same element (bind a different element under a different name)")
+  }
+
+  "composition-unresolved-component-alias" in {
+    expectError("composition-unresolved-component-alias",
+      "Component alias 'oi' does not resolve to a valid component at path p1.nothere")
+  }
+
+  "composition-unresolved-port-alias" in {
+    // the component alias `a` is resolved to p1.t
+    expectError("composition-unresolved-port-alias", "Could not resolve port alias 'v' to a port at path p1.t.nothere")
+  }
+
+  "composition-missing-state-var" in {
+    expectError("composition-missing-state-var", "Could not find state variable 'nothere' on component at path p1.t")
+  }
+
+  "composition-unresolved-state-var-alias" in {
+    expectError("composition-unresolved-state-var-alias",
+      "Could not resolve state var alias 'c' to a component at path nothere.t")
   }
 
   "composition-cross-consistent" in {

@@ -1,7 +1,8 @@
 // Negative model: two compositions reuse the component alias 'oi' but bind it to
 // different components (A: p1.t, B: p2.t). A reused alias name must resolve to the
 // same element across compositions.
-// Expected lint: "an alias reused across compositions must refer to the same element"
+// Expected lint, with the paths as the compositions write them: "Alias 'oi' in composition 'B' refers to
+// p2.t, but composition 'A' binds it to p1.t; an alias reused across compositions must refer to the same element"
 package Composition_Cross_Inconsistent {
     private import AADL::*;
 
