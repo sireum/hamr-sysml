@@ -175,6 +175,24 @@ class TestFrontEnd_GumboResolverCrashes extends TestFrontEnd {
     hasNot("Shadow", "e_in.get")
   }
 
+  "composition aliases of two systems are each system's own: a reused component alias name, a port alias name with the other kind of port" in {
+    val (r, _, props) = resolveHP("composition-per-system")
+    // no "Could not resolve port alias 'a' to a port at path sub.sprodp.sprod.n": Top's `a = prod.n` resolves
+    // through Top's own `prod`
+    assert(!r.hasError, errors(r).string)
+    def has(id: String, part: String): Unit =
+      assert(props.get(id).map(e => ops.StringOps(e).contains(part)).getOrElse(F), s"$id: $part is not in ${props.get(id)}")
+    def hasNot(id: String, part: String): Unit =
+      assert(props.get(id).map(e => !ops.StringOps(e).contains(part)).getOrElse(F), s"$id: $part is in ${props.get(id)}")
+    // only a system's own event data port aliases are unwrapped
+    has("TopA", "conversions.S8.toS16(a)")
+    hasNot("TopA", "a.get")
+    has("TopEOut", "e_out.get == conversions.S8.toS16(a)")
+    has("SubA", "conversions.S16.toS32(a.get)")
+    has("SubEOut", "conversions.S16.toS32(e_out)")
+    hasNot("SubEOut", "e_out.get")
+  }
+
   "a composition alias named like a function of its system is a positioned error" in {
     val r = resolve("composition-alias-clash")
     val errs = for (m <- r.messages if m.isError) yield m

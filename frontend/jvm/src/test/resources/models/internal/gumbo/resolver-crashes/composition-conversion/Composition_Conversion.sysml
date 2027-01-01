@@ -55,8 +55,7 @@ package Composition_Conversion {
         attribute :>> Clock_Period = 2[ms];
     }
 
-    // its composition's `a` is an Integer_16 (its component aliases have names of their own: the resolver keeps a
-    // component alias name's first binding across systems)
+    // its composition's `a` is an Integer_16 (composition-per-system has component alias names both systems use)
     part def sub_impl :> System {
         part prodp: prod_p;
         part consp: cons_p;

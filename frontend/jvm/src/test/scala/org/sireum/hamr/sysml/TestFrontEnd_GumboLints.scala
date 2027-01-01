@@ -115,6 +115,11 @@ class TestFrontEnd_GumboLints extends TestFrontEnd {
     expectError("composition-send-incoming-alias", "Port alias 'a_in' is backed by an incoming port")
   }
 
+  "composition-send-other-system-alias" in {
+    // the subsystem's e_in is outgoing, and its MustSend(e_in) is right: each system's aliases are its own
+    expectError("composition-send-other-system-alias", "Invalid MustSend expression. Port alias 'e_in' is backed by an incoming port")
+  }
+
   "composition-mustsend-event-value" in {
     // rejected by type checking (the event port's art.Empty payload does not unify with
     // the S32 value) before GclResolver's own "carries no value" check; the resolver's
