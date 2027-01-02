@@ -1,6 +1,7 @@
 package org.sireum.hamr.sysml
 
 import org.sireum._
+import org.sireum.hamr.codegen.common.util.ModelUtil
 import org.sireum.message.Reporter
 
 // Negative tests for the GUMBO lints that GclResolver enforces for the SysMLv2
@@ -9,14 +10,19 @@ import org.sireum.message.Reporter
 // reported during front-end type checking.
 class TestFrontEnd_GumboLints extends TestFrontEnd {
 
-  def resolve(name: String): Reporter = {
+  /** The reporter of the front end's run on lint model name, and the models it gives. */
+  def resolveWithModels(name: String): (Reporter, ISZ[ModelUtil.ModelElements]) = {
     val root = w_internal_models / "gumbo" / "lints" / name
     assert(root.exists, root.value)
     val sysMlFiles = getSysmlFiles(root, F)
     val inputs = libDefs ++ (for (f <- sysMlFiles) yield toInput(f))
     val reporter = Reporter.create
-    FrontEnd.typeCheck(par = par, inputs = inputs, store = Map.empty, reporter = reporter)
-    return reporter
+    val (_, models, _) = FrontEnd.typeCheck(par = par, inputs = inputs, store = Map.empty, reporter = reporter)
+    return (reporter, models)
+  }
+
+  def resolve(name: String): Reporter = {
+    return resolveWithModels(name)._1
   }
 
   def expectError(name: String, expected: String): Unit = {
@@ -54,6 +60,26 @@ class TestFrontEnd_GumboLints extends TestFrontEnd {
       "A data invariant on the array type Array_Invariant::Temps is not supported; put it on a record that holds the array"),
       errs(0).text.value)
     assert(errs(0).posOpt.nonEmpty && errs(0).posOpt.get.beginLine == Z(9), errs(0).posOpt)
+  }
+
+  "enum-wrapper-gumbo" in {
+    // a GUMBO block on an enum-wrapping data def (the front end dropped it without a message): one error for each
+    // used wrapper, at its part def, although both systems use each one; no models. None for Ref_E, which only the
+    // rejected blocks name: the check does not instantiate what they name
+    val (reporter, models) = resolveWithModels("enum-wrapper-gumbo")
+    val errs = reporter.errors
+    val shown: Predef.String = st"${(for (m <- errs) yield m.text, "\n  ")}".render.value
+    assert(models.isEmpty, s"${models.size} models")
+    assert(errs.size == 5, shown)
+    val why = "is not supported: it wraps the enum def Enum_Wrapper_Gumbo::E, and GCL subclauses cannot be attached to enum definitions"
+    def at(wrapper: Predef.String, line: Z): B = errs.elements.exists(m =>
+      ops.StringOps(m.text).contains(String(s"A GUMBO block on Enum_Wrapper_Gumbo::$wrapper $why")) &&
+        m.posOpt.nonEmpty && m.posOpt.get.beginLine == line)
+    assert(at("Data_E", Z(14)), shown)
+    assert(at("Named_E", Z(24)), shown)
+    assert(at("Data_F (inherited from Enum_Wrapper_Gumbo::Tagged)", Z(43)), shown)
+    assert(at("Fn_E", Z(47)), shown)
+    assert(at("St_E", Z(57)), shown)
   }
 
   "system-state" in {

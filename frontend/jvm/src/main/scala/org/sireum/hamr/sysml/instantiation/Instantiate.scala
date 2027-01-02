@@ -36,6 +36,10 @@ object Instantiate {
     // enumWrapperOf's results, by data def name
     var enumWrappers: HashMap[ISZ[String], Option[(TypeInfo.EnumDefinition, ISZ[ir.Property])]] = HashMap.empty
 
+    // the enum wrappers checkEnumWrapperGumbo has checked, over all system roots (each root instantiates a wrapper
+    // again), so that each one's error is reported once
+    var enumWrappersChecked: Set[ISZ[String]] = Set.empty
+
     def getDefinition(t: Typed): Option[TypeInfo.DefinitionTypeInfo] = {
       t match {
         case t: Typed.Name =>
@@ -561,10 +565,36 @@ object Instantiate {
         uriFrag = "")
     }
 
-    /** The GUMBO annexes of part def t's component: one for each GUMBO block of t and of its ancestors, with the
-      * types that the blocks' subclause methods and state variables name processed (processDatatype). Sets hasGumbo
-      * when there is one. Every component gets its blocks from here, an AADL array included, but an enum-wrapping
-      * data def (processEnumWrapper), whose blocks are dropped. */
+    /** The GUMBO blocks of part def t and of its ancestors, t's first, each with the name of the part def that
+      * declares it. Only reads the part defs: gumboAnnexes and checkEnumWrapperGumbo build on it. */
+    def gumboBlocks(t: TypeInfo.PartDefinition): ISZ[(ISZ[String], ir.GclSubclause)] = {
+      var defs: ISZ[TypeInfo.PartDefinition] = ISZ(t)
+      for (ancestor <- t.ancestors) {
+        typeHierarchy.typeMap.get(ancestor.ids) match {
+          case Some(parent: TypeInfo.PartDefinition) =>
+            defs = defs :+ parent
+          case _ =>
+        }
+      }
+
+      var r: ISZ[(ISZ[String], ir.GclSubclause)] = ISZ()
+      for (d <- defs) {
+        for (b <- d.ast.bodyItems) {
+          b match {
+            case SysmlAst.GumboAnnotation(gumbo: ir.GclSubclause) =>
+              r = r :+ ((d.name, gumbo))
+            case _ =>
+          }
+        }
+      }
+      return r
+    }
+
+    /** The GUMBO annexes of part def t's component: one for each GUMBO block of t and of its ancestors
+      * (gumboBlocks), with the types that the blocks' subclause methods and state variables name processed
+      * (processDatatype). Sets hasGumbo when there is one. Every component gets its blocks from here, an AADL array
+      * included, but an enum-wrapping data def (processEnumWrapper), whose blocks are an error
+      * (checkEnumWrapperGumbo). */
     def gumboAnnexes(t: TypeInfo.PartDefinition): ISZ[ir.Annex] = {
       /** Whether datatype ids is resolved: processDatatype is instantiating it (the block names its own type, or a
         * type that holds it; it is a data component once done), or processDatatype gives its data component. */
@@ -572,42 +602,30 @@ object Instantiate {
         return datatypesInProgress.contains(ids) || processDatatype(ids, ISZ()).nonEmpty
       }
 
-      var bodyItems: ISZ[SysmlAst.DefinitionBodyItem] = t.ast.bodyItems
-      for (ancestor <- t.ancestors) {
-        typeHierarchy.typeMap.get(ancestor.ids) match {
-          case Some(parent: TypeInfo.PartDefinition) =>
-            bodyItems = bodyItems ++ parent.ast.bodyItems
-          case _ =>
-        }
-      }
-
       var as: ISZ[ir.Annex] = ISZ()
-      for (b <- bodyItems) {
-        b match {
-          case SysmlAst.GumboAnnotation(gumbo: ir.GclSubclause) =>
-            hasGumbo = T
+      for (block <- gumboBlocks(t)) {
+        val gumbo = block._2
+        hasGumbo = T
 
-            for (m <- gumbo.methods) {
-              for (param <- m.sig.params) {
-                val t1 = param.tipe.typedOpt.get.asInstanceOf[AST.Typed.Name].ids
-                val d1 = resolvedDatatype(t1)
-                assert(d1, s"Type $t1 not resolved for subclause method ${m.sig.id.value}'s ${param.id.value} param")
-              }
+        for (m <- gumbo.methods) {
+          for (param <- m.sig.params) {
+            val t1 = param.tipe.typedOpt.get.asInstanceOf[AST.Typed.Name].ids
+            val d1 = resolvedDatatype(t1)
+            assert(d1, s"Type $t1 not resolved for subclause method ${m.sig.id.value}'s ${param.id.value} param")
+          }
 
-              val t2 = m.sig.returnType.typedOpt.get.asInstanceOf[AST.Typed.Name].ids
-              val d2 = resolvedDatatype(t2)
-              assert(d2, s"Return type $t2 not resolved for subclause method ${m.sig.id.value}")
-            }
-
-            for (s <- gumbo.state) {
-              val t3 = ops.StringOps(ops.StringOps(s.classifier).replaceAllLiterally("::", "!")).split(c => c == '!')
-              val d3 = resolvedDatatype(t3)
-              assert(d3, s"Type ${t3} not resolved for state var ${s.name}")
-            }
-
-            as = as :+ ir.Annex("GUMBO", gumbo)
-          case _ =>
+          val t2 = m.sig.returnType.typedOpt.get.asInstanceOf[AST.Typed.Name].ids
+          val d2 = resolvedDatatype(t2)
+          assert(d2, s"Return type $t2 not resolved for subclause method ${m.sig.id.value}")
         }
+
+        for (s <- gumbo.state) {
+          val t3 = ops.StringOps(ops.StringOps(s.classifier).replaceAllLiterally("::", "!")).split(c => c == '!')
+          val d3 = resolvedDatatype(t3)
+          assert(d3, s"Type ${t3} not resolved for state var ${s.name}")
+        }
+
+        as = as :+ ir.Annex("GUMBO", gumbo)
       }
       return as
     }
@@ -1136,13 +1154,47 @@ object Instantiate {
       return r
     }
 
-    /** The data component of an enum-wrapping data def (enumWrapperOf) used at idPath. */
+    /** The data component of an enum-wrapping data def (enumWrapperOf) used at idPath. A GUMBO block on it is an
+      * error (checkEnumWrapperGumbo); the component has no annexes. */
     def processEnumWrapper(name: ISZ[String], e: TypeInfo.EnumDefinition, ownProperties: ISZ[ir.Property],
                            idPath: ISZ[String]): ir.Component = {
+      checkEnumWrapperGumbo(name, e)
       if (ownProperties.isEmpty) {
         return processEnum(e, idPath)
       }
       return processEnumAs(e = e, classifierName = name, extraProperties = ownProperties, idPath = idPath)
+    }
+
+    /** Reports a GUMBO block on enum wrapper name, which wraps e: its own block or one of its ancestors'
+      * (gumboBlocks), in any section. AIR has no place for it (a wrapper with no property of its own is e itself
+      * there), and GclResolver rejects a GCL subclause on an enumeration. Reported at the wrapper's part def, naming
+      * the ancestors a block comes from, once per wrapper (enumWrappersChecked). Only reads the part defs: nothing
+      * that a block names is instantiated. */
+    def checkEnumWrapperGumbo(name: ISZ[String], e: TypeInfo.EnumDefinition): Unit = {
+      if (enumWrappersChecked.contains(name)) {
+        return
+      }
+      enumWrappersChecked = enumWrappersChecked + name
+      typeHierarchy.typeMap.get(name) match {
+        case Some(p: TypeInfo.PartDefinition) =>
+          val blocks = gumboBlocks(p)
+          if (blocks.nonEmpty) {
+            var inheritedFrom: ISZ[String] = ISZ()
+            for (block <- blocks if block._1 != name) {
+              val declarer = st"${(block._1, "::")}".render
+              if (!ops.ISZOps(inheritedFrom).contains(declarer)) {
+                inheritedFrom = inheritedFrom :+ declarer
+              }
+            }
+            val from: String =
+              if (inheritedFrom.isEmpty) ""
+              else st" (inherited from ${(inheritedFrom, ", ")})".render
+            val what = st"A GUMBO block on ${(name, "::")}$from is not supported"
+            val why = st"it wraps the enum def ${(e.name, "::")}, and GCL subclauses cannot be attached to enum definitions"
+            reportErrorH(p.posOpt, st"$what: $why".render)
+          }
+        case _ =>
+      }
     }
 
     /** The data component of enum def e used at idPath (named by its last id): an AADL enumeration named after e. */
