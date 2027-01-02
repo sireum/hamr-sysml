@@ -42,6 +42,20 @@ class TestFrontEnd_GumboLints extends TestFrontEnd {
     expectError("thread-invariants", "Invariants cannot be attached to thread components")
   }
 
+  "array-invariant" in {
+    // the front end keeps an Array part def's GUMBO block (it used to drop it without a message): the error is the
+    // only one, at the part def
+    val reporter = resolve("array-invariant")
+    val errs = reporter.errors
+    assert(errs.size == 1,
+      st"""array-invariant: expected exactly one error but got:
+          |  ${(for (m <- errs) yield m.text, "\n  ")}""".render)
+    assert(ops.StringOps(errs(0).text).contains(
+      "A data invariant on the array type Array_Invariant::Temps is not supported; put it on a record that holds the array"),
+      errs(0).text.value)
+    assert(errs(0).posOpt.nonEmpty && errs(0).posOpt.get.beginLine == Z(9), errs(0).posOpt)
+  }
+
   "system-state" in {
     expectError("system-state", "State variables cannot be attached to system implementations")
   }

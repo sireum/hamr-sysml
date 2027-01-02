@@ -199,4 +199,15 @@ class TestFrontEnd_GumboResolverCrashes extends TestFrontEnd {
     assert(errs.elements.exists(m => ops.StringOps(m.text).contains("Alias 'level' in composition 'nominal' has the name of another declaration of system") &&
       m.posOpt.nonEmpty), errors(r).string)
   }
+
+  "a data type's GUMBO subclause naming its own type, or one that holds it, is a positioned error, not a stack overflow" in {
+    // an array's state variable and functions (its own type, and Reading, which holds it), a struct's function
+    val r = resolve("self-typed-subclause")
+    val errs = for (m <- r.messages if m.isError) yield m
+    assert(errs.size == 2, errors(r).string)
+    def at(text: String, line: Z): B = errs.elements.exists(m => ops.StringOps(m.text).contains(text) &&
+      m.posOpt.nonEmpty && m.posOpt.get.beginLine == line)
+    assert(at("A data invariant on the array type Self_Typed_Subclause::Temps is not supported", Z(9)), errors(r).string)
+    assert(at("Not expecting a data component to have GUMBO methods", Z(29)), errors(r).string)
+  }
 }

@@ -26,6 +26,11 @@ object Instantiate {
 
     var dataComponents: Map[ISZ[String], ir.Component] = Map.empty
 
+    // the data types processDatatype is instantiating: a GUMBO block that names one (its own type, or a type that
+    // holds it, in a function's parameter or result or a state variable) counts it as resolved instead of
+    // instantiating it again (gumboAnnexes)
+    var datatypesInProgress: Set[ISZ[String]] = Set.empty
+
     var hasGumbo: B = F
 
     // enumWrapperOf's results, by data def name
@@ -56,6 +61,7 @@ object Instantiate {
       for (sysRoot <- systemRoots) {
 
         dataComponents = Map.empty
+        datatypesInProgress = Set.empty
         actualProcessorBindings = HashMap.empty
         hasGumbo = F
 
@@ -515,54 +521,20 @@ object Instantiate {
               }
             case _ =>
           }
-          (arrayProperties, ISZ())
+          // an array keeps its GUMBO blocks too, so that GclResolver reports a data invariant on an array type (a
+          // positioned error) instead of the block being dropped
+          val arrayAnnexes: ISZ[ir.Annex] = p match {
+            case t: TypeInfo.PartDefinition => gumboAnnexes(t)
+            case _ => ISZ()
+          }
+          (arrayProperties, arrayAnnexes)
         } else {
           p match {
             case t: TypeInfo.PartDefinition =>
 
               val properties_ : ISZ[ir.Property] = processProperties(t) ++ getActualProcessorBindings(idPath)
 
-              var bodyItems: ISZ[SysmlAst.DefinitionBodyItem] = t.ast.bodyItems
-              for (ancestor <- t.ancestors) {
-                typeHierarchy.typeMap.get(ancestor.ids) match {
-                  case Some(parent: TypeInfo.PartDefinition) =>
-                    bodyItems = bodyItems ++ parent.ast.bodyItems
-                  case _ =>
-                }
-              }
-
-              val annexes_ : ISZ[ir.Annex] = {
-                var as: ISZ[ir.Annex] = ISZ()
-                for (b <- bodyItems) {
-                  b match {
-                    case SysmlAst.GumboAnnotation(gumbo: ir.GclSubclause) =>
-                      hasGumbo = T
-
-                      for (m <- gumbo.methods) {
-                        for (p <- m.sig.params) {
-                          val t1 = p.tipe.typedOpt.get.asInstanceOf[AST.Typed.Name].ids
-                          val d1 = processDatatype(t1, ISZ())
-                          assert(d1.nonEmpty, s"Type $t1 not resolved for subclause method ${m.sig.id.value}'s ${p.id.value} param")
-                        }
-
-                        val t2 = m.sig.returnType.typedOpt.get.asInstanceOf[AST.Typed.Name].ids
-                        val d2 = processDatatype(t2, ISZ())
-                        assert(d2.nonEmpty, s"Return type $t2 not resolved for subclause method ${m.sig.id.value}")
-                      }
-
-                      for (s <- gumbo.state) {
-                        val t3 = ops.StringOps(ops.StringOps(s.classifier).replaceAllLiterally("::", "!")).split(c => c == '!')
-                        val d3 = processDatatype(t3, ISZ())
-                        assert(d3.nonEmpty, s"Type ${t3} not resolved for state var ${s.name}")
-                      }
-
-                      as = as :+ ir.Annex("GUMBO", gumbo)
-                    case _ =>
-                  }
-                }
-                as
-              }
-              (properties_, annexes_)
+              (properties_, gumboAnnexes(t))
             case _ => (ISZ(), ISZ())
           }
         }
@@ -589,6 +561,56 @@ object Instantiate {
         uriFrag = "")
     }
 
+    /** The GUMBO annexes of part def t's component: one for each GUMBO block of t and of its ancestors, with the
+      * types that the blocks' subclause methods and state variables name processed (processDatatype). Sets hasGumbo
+      * when there is one. Every component gets its blocks from here, an AADL array included, but an enum-wrapping
+      * data def (processEnumWrapper), whose blocks are dropped. */
+    def gumboAnnexes(t: TypeInfo.PartDefinition): ISZ[ir.Annex] = {
+      /** Whether datatype ids is resolved: processDatatype is instantiating it (the block names its own type, or a
+        * type that holds it; it is a data component once done), or processDatatype gives its data component. */
+      def resolvedDatatype(ids: ISZ[String]): B = {
+        return datatypesInProgress.contains(ids) || processDatatype(ids, ISZ()).nonEmpty
+      }
+
+      var bodyItems: ISZ[SysmlAst.DefinitionBodyItem] = t.ast.bodyItems
+      for (ancestor <- t.ancestors) {
+        typeHierarchy.typeMap.get(ancestor.ids) match {
+          case Some(parent: TypeInfo.PartDefinition) =>
+            bodyItems = bodyItems ++ parent.ast.bodyItems
+          case _ =>
+        }
+      }
+
+      var as: ISZ[ir.Annex] = ISZ()
+      for (b <- bodyItems) {
+        b match {
+          case SysmlAst.GumboAnnotation(gumbo: ir.GclSubclause) =>
+            hasGumbo = T
+
+            for (m <- gumbo.methods) {
+              for (param <- m.sig.params) {
+                val t1 = param.tipe.typedOpt.get.asInstanceOf[AST.Typed.Name].ids
+                val d1 = resolvedDatatype(t1)
+                assert(d1, s"Type $t1 not resolved for subclause method ${m.sig.id.value}'s ${param.id.value} param")
+              }
+
+              val t2 = m.sig.returnType.typedOpt.get.asInstanceOf[AST.Typed.Name].ids
+              val d2 = resolvedDatatype(t2)
+              assert(d2, s"Return type $t2 not resolved for subclause method ${m.sig.id.value}")
+            }
+
+            for (s <- gumbo.state) {
+              val t3 = ops.StringOps(ops.StringOps(s.classifier).replaceAllLiterally("::", "!")).split(c => c == '!')
+              val d3 = resolvedDatatype(t3)
+              assert(d3, s"Type ${t3} not resolved for state var ${s.name}")
+            }
+
+            as = as :+ ir.Annex("GUMBO", gumbo)
+          case _ =>
+        }
+      }
+      return as
+    }
 
     def getActualProcessorBindings(ids: ISZ[String]): ISZ[ir.Property] = {
       var ret: ISZ[Property] = ISZ()
@@ -1179,6 +1201,12 @@ object Instantiate {
       }
     }
 
+    /** The data component of datatype typeName, or None if typeName is no datatype. A finished component is cached
+      * (dataComponents) and returned from there. One asked for again while it is being instantiated (as the
+      * Base_Type or a field's type of a type that it holds or that its GUMBO block names) is instantiated again, and
+      * the outer instantiation's component replaces the nested one in the cache. While a part def that is no enum
+      * wrapper is being instantiated, its outermost instantiation keeps typeName in datatypesInProgress
+      * (gumboAnnexes); an enum and an enum wrapper are never in it. */
     def processDatatype(typeName: ISZ[String], idPath: ISZ[String]): Option[ir.Component] = {
       if (dataComponents.contains(typeName)) {
         return dataComponents.get(typeName)
@@ -1196,7 +1224,16 @@ object Instantiate {
 
       typeHierarchy.typeMap.get(typeName) match {
         case Some(p: TypeInfo.PartDefinition) =>
+          // the outermost instantiation of typeName records it; a nested one (from the field of a type that a GUMBO
+          // block of typeName names) leaves the record to it
+          val outermost: B = !datatypesInProgress.contains(typeName)
+          if (outermost) {
+            datatypesInProgress = datatypesInProgress + typeName
+          }
           val v = instantiateComponent(p, T, idPath, p.posOpt)
+          if (outermost) {
+            datatypesInProgress = datatypesInProgress - typeName
+          }
           dataComponents = dataComponents + typeName ~> v
           return Some(v)
         case Some(e: TypeInfo.EnumDefinition) =>
